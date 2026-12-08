@@ -4,10 +4,14 @@
 #include <stdio.h>
 #include <string.h>
 
-enum { C = 1, V = 2, Z = 4, N = 8, I = 16, H = 32 };
-enum { NOP = 0x01, PSHA = 0x36, INCA = 0x4c, LDAA_IMM = 0x86, ADDA_IMM = 0x8b,
-       LDS_IMM = 0x8e, STAA_EXT = 0xb7 };
-typedef enum { CPU_MC6800, CPU_MB8861 } CpuModel;
+enum {
+    C = 1u << 0,
+    V = 1u << 1,
+    Z = 1u << 2,
+    N = 1u << 3,
+    I = 1u << 4,
+    H = 1u << 5,
+};
 typedef enum { PHI1, PHI2_END } Phase;
 typedef enum { TRACE_INSN, TRACE_EVENTS, TRACE_PHASES, TRACE_NONE } TraceMode;
 
@@ -31,7 +35,7 @@ typedef struct {
 } Slot;
 
 typedef struct {
-    CpuModel model;
+    const Instruction *instructions;
     Slot slots[2];
     unsigned current;
     Registers r;
@@ -304,6 +308,32 @@ static void psha(Machine *m, Slot *s, Phase phase)
     }
 }
 
+static uint16_t branch_target(uint16_t next_pc, uint8_t displacement)
+{
+    int offset = displacement;
+    if (offset >= 0x80)
+        offset -= 0x100;
+    return (uint16_t)(next_pc + offset);
+}
+
+static void bne(Machine *m, Slot *s, Phase phase)
+{
+    if (phase != PHI2_END)
+        return;
+
+    Registers *r = &m->cpu.r;
+    if (s->cycle == 2) {
+        fetch_operand(m, s, r->pc);
+        r->pc++;
+    } else if (s->cycle == 4) {
+        uint16_t target = r->pc;
+        if (!(r->cc & Z))
+            target = branch_target(target, s->bytes[1]);
+        request_fetch(&m->cpu, target);
+        s->cycle = 0;
+    }
+}
+
 static void nop(Machine *m, Slot *s, Phase phase)
 {
     if (phase == PHI2_END) {
@@ -313,33 +343,178 @@ static void nop(Machine *m, Slot *s, Phase phase)
     }
 }
 
+typedef enum { OPERAND_PLAIN, OPERAND_IMMEDIATE, OPERAND_RELATIVE } Operand;
+
 struct Instruction {
     const char *name;
     unsigned size;
-    bool immediate;
+    Operand operand;
     void (*step)(Machine *, Slot *, Phase);
 };
 
 static const Instruction mc6800_instructions[256] = {
-    [LDAA_IMM] = { "LDAA", 2, true,  ldaa_imm },
-    [ADDA_IMM] = { "ADDA", 2, true,  adda_imm },
-    [INCA]     = { "INCA", 1, false, inca },
-    [LDS_IMM]  = { "LDS",  3, true,  lds_imm },
-    [PSHA]     = { "PSHA", 1, false, psha },
-    [STAA_EXT] = { "STAA", 3, false, staa_ext },
-    [NOP]      = { "NOP",  1, false, nop },
+    /* 00–0F */
+    {0},
+    { "NOP",  1, OPERAND_PLAIN, nop },
+    {0},
+    {0},
+    {0}, {0}, {0}, {0},
+    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
+    /* 10–1F */
+    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
+    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
+    /* 20–2F */
+    {0}, {0}, {0}, {0},
+    {0},
+    {0},
+    { "BNE",  2, OPERAND_RELATIVE, bne },
+    {0},
+    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
+    /* 30–3F */
+    {0}, {0}, {0}, {0},
+    {0},
+    {0},
+    { "PSHA", 1, OPERAND_PLAIN, psha },
+    {0},
+    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
+    /* 40–4F */
+    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
+    {0}, {0}, {0}, {0},
+    { "INCA", 1, OPERAND_PLAIN, inca },
+    {0},
+    {0},
+    {0},
+    /* 50–5F */
+    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
+    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
+    /* 60–6F */
+    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
+    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
+    /* 70–7F */
+    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
+    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
+    /* 80–8F */
+    {0}, {0}, {0}, {0},
+    {0},
+    {0},
+    { "LDAA", 2, OPERAND_IMMEDIATE, ldaa_imm },
+    {0},
+    {0},
+    {0},
+    {0},
+    { "ADDA", 2, OPERAND_IMMEDIATE, adda_imm },
+    {0},
+    {0},
+    { "LDS",  3, OPERAND_IMMEDIATE, lds_imm },
+    {0},
+    /* 90–9F */
+    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
+    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
+    /* A0–AF */
+    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
+    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
+    /* B0–BF */
+    {0}, {0}, {0}, {0},
+    {0},
+    {0},
+    {0},
+    { "STAA", 3, OPERAND_PLAIN, staa_ext },
+    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
+    /* C0–CF */
+    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
+    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
+    /* D0–DF */
+    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
+    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
+    /* E0–EF */
+    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
+    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
+    /* F0–FF */
+    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
+    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
 };
 
-static const Instruction mb8861_instructions[256] = {0};
-
-static const Instruction *decode(CpuModel model, uint8_t opcode)
-{
-    if (model == CPU_MB8861 && mb8861_instructions[opcode].step != NULL)
-        return &mb8861_instructions[opcode];
-    if (mc6800_instructions[opcode].step != NULL)
-        return &mc6800_instructions[opcode];
-    return NULL;
-}
+static const Instruction mb8861_instructions[256] = {
+    /* 00–0F */
+    {0},
+    { "NOP",  1, OPERAND_PLAIN, nop },
+    {0},
+    {0},
+    {0}, {0}, {0}, {0},
+    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
+    /* 10–1F */
+    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
+    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
+    /* 20–2F */
+    {0}, {0}, {0}, {0},
+    {0},
+    {0},
+    { "BNE",  2, OPERAND_RELATIVE, bne },
+    {0},
+    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
+    /* 30–3F */
+    {0}, {0}, {0}, {0},
+    {0},
+    {0},
+    { "PSHA", 1, OPERAND_PLAIN, psha },
+    {0},
+    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
+    /* 40–4F */
+    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
+    {0}, {0}, {0}, {0},
+    { "INCA", 1, OPERAND_PLAIN, inca },
+    {0},
+    {0},
+    {0},
+    /* 50–5F */
+    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
+    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
+    /* 60–6F */
+    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
+    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
+    /* 70–7F */
+    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
+    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
+    /* 80–8F */
+    {0}, {0}, {0}, {0},
+    {0},
+    {0},
+    { "LDAA", 2, OPERAND_IMMEDIATE, ldaa_imm },
+    {0},
+    {0},
+    {0},
+    {0},
+    { "ADDA", 2, OPERAND_IMMEDIATE, adda_imm },
+    {0},
+    {0},
+    { "LDS",  3, OPERAND_IMMEDIATE, lds_imm },
+    {0},
+    /* 90–9F */
+    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
+    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
+    /* A0–AF */
+    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
+    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
+    /* B0–BF */
+    {0}, {0}, {0}, {0},
+    {0},
+    {0},
+    {0},
+    { "STAA", 3, OPERAND_PLAIN, staa_ext },
+    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
+    /* C0–CF */
+    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
+    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
+    /* D0–DF */
+    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
+    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
+    /* E0–EF */
+    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
+    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
+    /* F0–FF */
+    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
+    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
+};
 
 static void step(Machine *m, Slot *s)
 {
@@ -366,13 +541,17 @@ static void trace_instruction(Machine *m, const Slot *s)
 
     char text[16], flags[7];
     const char *name = s->insn->name;
-    if (s->size == 3)
+    if (s->insn->operand == OPERAND_RELATIVE)
+        snprintf(text, sizeof text, "%s $%04X", name,
+                 (unsigned)branch_target((uint16_t)(t->insn_addr + s->size),
+                                         s->bytes[1]));
+    else if (s->size == 3)
         snprintf(text, sizeof text, "%s %s$%02X%02X", name,
-                 s->insn->immediate ? "#" : "",
+                 s->insn->operand == OPERAND_IMMEDIATE ? "#" : "",
                  (unsigned)s->bytes[1], (unsigned)s->bytes[2]);
     else if (s->size == 2)
         snprintf(text, sizeof text, "%s %s$%02X", name,
-                 s->insn->immediate ? "#" : "", (unsigned)s->bytes[1]);
+                 s->insn->operand == OPERAND_IMMEDIATE ? "#" : "", (unsigned)s->bytes[1]);
     else
         snprintf(text, sizeof text, "%s", name);
 
@@ -417,8 +596,8 @@ static bool run_cycle(Machine *m)
         c->r.pc = (uint16_t)(addr + 1);
         step_both(m);
         trace_phase(m);
-        const Instruction *insn = decode(c->model, opcode);
-        if (insn == NULL) {
+        const Instruction *insn = &c->instructions[opcode];
+        if (insn->step == NULL) {
             fprintf(stderr, "Unsupported opcode %02X at %04X\n",
                     (unsigned)opcode, (unsigned)addr);
             return false;
@@ -600,11 +779,12 @@ static bool trace_mode(const char *arg, TraceMode *mode)
 int main(int argc, char **argv)
 {
     Machine m = {0};
+    m.cpu.instructions = mc6800_instructions;
     while (argc > 1 && argv[1][0] == '-') {
         if (strcmp(argv[1], "--cpu=mc6800") == 0)
-            m.cpu.model = CPU_MC6800;
+            m.cpu.instructions = mc6800_instructions;
         else if (strcmp(argv[1], "--cpu=mb8861") == 0)
-            m.cpu.model = CPU_MB8861;
+            m.cpu.instructions = mb8861_instructions;
         else if (!trace_mode(argv[1], &m.trace.mode))
             break;
         argv++;

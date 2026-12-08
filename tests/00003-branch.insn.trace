@@ -1,0 +1,8 @@
+PC    BYTES        INSTRUCTION  A  B  IX   SP   CCR
+FF00  86 FE        LDAA #$FE    00 00 0000 0000 | IZ   |
+FF02  4C           INCA         FE 00 0000 0000 | I N  |
+FF03  26 FD        BNE $FF02    FF 00 0000 0000 | I N  |
+FF02  4C           INCA         FF 00 0000 0000 | I N  |
+FF03  26 FD        BNE $FF02    00 00 0000 0000 | IZ   |
+FF05  86 00        LDAA #$00    00 00 0000 0000 | IZ   |
+FF07  B7 FE FF     STAA $FEFF   00 00 0000 0000 | IZ   |
