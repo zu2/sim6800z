@@ -11,7 +11,7 @@ fi
 
 test_dir=$(dirname "$0")
 if [ "$#" -eq 0 ]; then
-    set -- "$test_dir"/*.bin
+    set -- "$test_dir"/*.s19
 fi
 
 tmp=$(mktemp -d)
@@ -32,7 +32,7 @@ failed=0
 for rom do
     found=false
     for mode in insn phases events; do
-        expected=${rom%.bin}.$mode.trace
+        expected=${rom%.s19}.$mode.trace
         if [ ! -f "$expected" ]; then
             continue
         fi

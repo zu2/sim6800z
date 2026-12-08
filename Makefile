@@ -10,7 +10,7 @@ test: sim6800z
 test-fail-fast: sim6800z
 	sh tests/check.sh ./sim6800z --fail-fast
 
-test-%: tests/%.bin sim6800z
+test-%: tests/%.s19 sim6800z
 	sh tests/check.sh ./sim6800z "$<"
 
 clean:

@@ -51,7 +51,7 @@ typedef struct {
     Cpu cpu;
     Trace trace;
     uint8_t memory[65536];
-    size_t rom_base;
+    uint8_t rom[65536];
     unsigned long cycle;
     Phase phase;
     bool stopped;
@@ -131,7 +131,7 @@ static void bus_write8(Machine *m, uint16_t addr, uint8_t value)
     if (addr == 0xfeff) {
         m->status = value;
         m->stopped = true;
-    } else if (addr < m->rom_base) {
+    } else if (!m->rom[addr]) {
         m->memory[addr] = value;
     }
 }
@@ -372,6 +372,136 @@ static bool run_cycle(Machine *m)
     return true;
 }
 
+static bool load_bin(Machine *m, FILE *file, const char *name)
+{
+    size_t size = fread(m->memory, 1, sizeof m->memory, file);
+    int extra = fgetc(file);
+    if (ferror(file) || size < 2 || extra != EOF) {
+        fprintf(stderr, "%s: expected a readable BIN of 2–65536 bytes\n", name);
+        return false;
+    }
+
+    size_t base = sizeof m->memory - size;
+    memmove(m->memory + base, m->memory, size);
+    memset(m->memory, 0, base);
+    memset(m->rom + base, 1, size);
+    return true;
+}
+
+static int hex_digit(char c)
+{
+    if (c >= '0' && c <= '9')
+        return c - '0';
+    if (c >= 'A' && c <= 'F')
+        return c - 'A' + 10;
+    if (c >= 'a' && c <= 'f')
+        return c - 'a' + 10;
+    return -1;
+}
+
+static int hex_byte(const char *s)
+{
+    int hi = hex_digit(s[0]);
+    int lo = hex_digit(s[1]);
+    if (hi < 0 || lo < 0)
+        return -1;
+    return 16 * hi + lo;
+}
+
+static const char *parse_s19(const char *line, size_t length, uint8_t record[256])
+{
+    if (length < 10 || line[0] != 'S')
+        return "invalid S-record";
+
+    int count = hex_byte(line + 2);
+    if (count < 3 || length != 4 + 2 * (size_t)count)
+        return "invalid S-record byte count";
+
+    unsigned sum = 0;
+    for (int i = 0; i <= count; i++) {
+        int value = hex_byte(line + 2 + 2 * i);
+        if (value < 0)
+            return "invalid hexadecimal byte";
+        record[i] = (uint8_t)value;
+        sum += (unsigned)value;
+    }
+    if ((sum & 0xff) != 0xff)
+        return "bad S-record checksum";
+    return NULL;
+}
+
+static bool load_s19(Machine *m, FILE *file, const char *name)
+{
+    char line[4 + 2 * 255 + 3];  /* Record, CRLF and NUL */
+    unsigned long line_number = 0, records = 0;
+    bool ended = false;
+
+    while (fgets(line, sizeof line, file) != NULL) {
+        line_number++;
+        size_t length = strlen(line);
+        if (length && line[length - 1] == '\n')
+            length--;
+        if (length && line[length - 1] == '\r')
+            length--;
+        if (length == 0)
+            continue;
+
+        uint8_t record[256];
+        const char *error;
+        if (ended)
+            error = "record after S9";
+        else
+            error = parse_s19(line, length, record);
+        if (error != NULL) {
+            fprintf(stderr, "%s:%lu: %s\n", name, line_number, error);
+            return false;
+        }
+
+        unsigned addr = ((unsigned)record[1] << 8) | record[2];
+        size_t size = record[0] - 3;
+        switch (line[1]) {
+        case '0':
+            break;
+        case '1':
+            if (size > sizeof m->memory - addr)
+                error = "S1 data crosses $FFFF";
+            else {
+                memcpy(m->memory + addr, record + 3, size);
+                memset(m->rom + addr, 1, size);
+                records++;
+            }
+            break;
+        case '5':
+            if (size != 0 || addr != records)
+                error = "invalid S5 record count";
+            break;
+        case '9':
+            if (size != 0)
+                error = "invalid S9 record";
+            else
+                ended = true;
+            break;
+        default:
+            error = "unsupported S-record type";
+            break;
+        }
+        if (error != NULL) {
+            fprintf(stderr, "%s:%lu: %s\n", name, line_number, error);
+            return false;
+        }
+    }
+
+    if (ferror(file)) {
+        perror(name);
+        return false;
+    }
+    if (!m->rom[0xfffe] || !m->rom[0xffff]) {
+        fprintf(stderr, "%s: missing reset vector at $FFFE/$FFFF\n", name);
+        return false;
+    }
+    return true;
+}
+
 static bool load_rom(Machine *m, const char *name)
 {
     FILE *file = fopen(name, "rb");
@@ -380,19 +510,11 @@ static bool load_rom(Machine *m, const char *name)
         return false;
     }
 
-    size_t size = fread(m->memory, 1, sizeof m->memory, file);
-    int extra = fgetc(file);
-    bool failed = ferror(file) || size < 2 || extra != EOF;
+    const char *ext = strrchr(name, '.');
+    bool s19 = ext && (strcmp(ext, ".s19") == 0 || strcmp(ext, ".S19") == 0);
+    bool ok = s19 ? load_s19(m, file, name) : load_bin(m, file, name);
     fclose(file);
-    if (failed) {
-        fprintf(stderr, "%s: expected a readable BIN of 2–65536 bytes\n", name);
-        return false;
-    }
-
-    m->rom_base = sizeof m->memory - size;
-    memmove(m->memory + m->rom_base, m->memory, size);
-    memset(m->memory, 0, m->rom_base);
-    return true;
+    return ok;
 }
 
 static bool trace_mode(const char *arg, TraceMode *mode)
@@ -418,7 +540,7 @@ int main(int argc, char **argv)
         argc--;
     }
     if (argc != 2 || argv[1][0] == '-') {
-        fprintf(stderr, "usage: sim6800z [--trace=insn|events|phases|none] ROM.bin\n");
+        fprintf(stderr, "usage: sim6800z [--trace=insn|events|phases|none] ROM.bin|ROM.s19\n");
         return 1;
     }
     if (!load_rom(&m, argv[1]))
