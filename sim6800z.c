@@ -7,6 +7,7 @@
 enum { C = 1, V = 2, Z = 4, N = 8, I = 16, H = 32 };
 enum { NOP = 0x01, PSHA = 0x36, INCA = 0x4c, LDAA_IMM = 0x86, ADDA_IMM = 0x8b,
        LDS_IMM = 0x8e, STAA_EXT = 0xb7 };
+typedef enum { CPU_MC6800, CPU_MB8861 } CpuModel;
 typedef enum { PHI1, PHI2_END } Phase;
 typedef enum { TRACE_INSN, TRACE_EVENTS, TRACE_PHASES, TRACE_NONE } TraceMode;
 
@@ -19,14 +20,18 @@ typedef struct {
     uint8_t value, flags;
 } AluOut;
 
+typedef struct Instruction Instruction;
+
 typedef struct {
-    uint8_t opcode, cycle;       /* cycle == 0: empty */
+    const Instruction *insn;
+    uint8_t cycle;       /* cycle == 0: empty */
     uint16_t address;
     uint8_t bytes[4], size;
     AluOut alu;
 } Slot;
 
 typedef struct {
+    CpuModel model;
     Slot slots[2];
     unsigned current;
     Registers r;
@@ -308,21 +313,40 @@ static void nop(Machine *m, Slot *s, Phase phase)
     }
 }
 
+struct Instruction {
+    const char *name;
+    unsigned size;
+    bool immediate;
+    void (*step)(Machine *, Slot *, Phase);
+};
+
+static const Instruction mc6800_instructions[256] = {
+    [LDAA_IMM] = { "LDAA", 2, true,  ldaa_imm },
+    [ADDA_IMM] = { "ADDA", 2, true,  adda_imm },
+    [INCA]     = { "INCA", 1, false, inca },
+    [LDS_IMM]  = { "LDS",  3, true,  lds_imm },
+    [PSHA]     = { "PSHA", 1, false, psha },
+    [STAA_EXT] = { "STAA", 3, false, staa_ext },
+    [NOP]      = { "NOP",  1, false, nop },
+};
+
+static const Instruction mb8861_instructions[256] = {0};
+
+static const Instruction *decode(CpuModel model, uint8_t opcode)
+{
+    if (model == CPU_MB8861 && mb8861_instructions[opcode].step != NULL)
+        return &mb8861_instructions[opcode];
+    if (mc6800_instructions[opcode].step != NULL)
+        return &mc6800_instructions[opcode];
+    return NULL;
+}
+
 static void step(Machine *m, Slot *s)
 {
     if (s->cycle == 0)
         return;
 
-    switch (s->opcode) {
-    case LDAA_IMM: ldaa_imm(m, s, m->phase); break;
-    case ADDA_IMM: adda_imm(m, s, m->phase); break;
-    case INCA:     inca(m, s, m->phase);     break;
-    case LDS_IMM:  lds_imm(m, s, m->phase);  break;
-    case PSHA:     psha(m, s, m->phase);     break;
-    case STAA_EXT: staa_ext(m, s, m->phase); break;
-    case NOP:      nop(m, s, m->phase);      break;
-    default:       assert(0 && "invalid instruction slot");
-    }
+    s->insn->step(m, s, m->phase);
 
     if (m->phase == PHI2_END && s->cycle != 0)
         s->cycle++;
@@ -334,33 +358,21 @@ static void step_both(Machine *m)
     step(m, &m->cpu.slots[m->cpu.current]);
 }
 
-static const struct {
-    const char *name;
-    unsigned size;
-} instructions[256] = {
-    [LDAA_IMM] = { "LDAA", 2 },
-    [ADDA_IMM] = { "ADDA", 2 },
-    [INCA] = { "INCA", 1 },
-    [LDS_IMM] = { "LDS", 3 },
-    [PSHA] = { "PSHA", 1 },
-    [STAA_EXT] = { "STAA", 3 },
-    [NOP] = { "NOP", 1 },
-};
-
 static void trace_instruction(Machine *m, const Slot *s)
 {
     Trace *t = &m->trace;
-    if (!t->insn_pending || s->size != instructions[s->opcode].size)
+    if (!t->insn_pending || s->size != s->insn->size)
         return;
 
     char text[16], flags[7];
-    const char *name = instructions[s->opcode].name;
+    const char *name = s->insn->name;
     if (s->size == 3)
         snprintf(text, sizeof text, "%s %s$%02X%02X", name,
-                 s->opcode == LDS_IMM ? "#" : "",
+                 s->insn->immediate ? "#" : "",
                  (unsigned)s->bytes[1], (unsigned)s->bytes[2]);
     else if (s->size == 2)
-        snprintf(text, sizeof text, "%s #$%02X", name, (unsigned)s->bytes[1]);
+        snprintf(text, sizeof text, "%s %s$%02X", name,
+                 s->insn->immediate ? "#" : "", (unsigned)s->bytes[1]);
     else
         snprintf(text, sizeof text, "%s", name);
 
@@ -405,7 +417,8 @@ static bool run_cycle(Machine *m)
         c->r.pc = (uint16_t)(addr + 1);
         step_both(m);
         trace_phase(m);
-        if (instructions[opcode].size == 0) {
+        const Instruction *insn = decode(c->model, opcode);
+        if (insn == NULL) {
             fprintf(stderr, "Unsupported opcode %02X at %04X\n",
                     (unsigned)opcode, (unsigned)addr);
             return false;
@@ -414,7 +427,7 @@ static bool run_cycle(Machine *m)
         c->current ^= 1;
         Slot *s = &c->slots[c->current];
         assert(s->cycle == 0);
-        *s = (Slot){ .opcode = opcode, .cycle = 2, .bytes = { opcode }, .size = 1 };
+        *s = (Slot){ .insn = insn, .cycle = 2, .bytes = { opcode }, .size = 1 };
         t->insn_addr = addr;
     } else {
         step_both(m);
@@ -587,12 +600,18 @@ static bool trace_mode(const char *arg, TraceMode *mode)
 int main(int argc, char **argv)
 {
     Machine m = {0};
-    if (argc == 3 && trace_mode(argv[1], &m.trace.mode)) {
+    while (argc > 1 && argv[1][0] == '-') {
+        if (strcmp(argv[1], "--cpu=mc6800") == 0)
+            m.cpu.model = CPU_MC6800;
+        else if (strcmp(argv[1], "--cpu=mb8861") == 0)
+            m.cpu.model = CPU_MB8861;
+        else if (!trace_mode(argv[1], &m.trace.mode))
+            break;
         argv++;
         argc--;
     }
     if (argc != 2 || argv[1][0] == '-') {
-        fprintf(stderr, "usage: sim6800z [--trace=insn|events|phases|none] ROM.bin|ROM.s19\n");
+        fprintf(stderr, "usage: sim6800z [--cpu=mc6800|mb8861] [--trace=insn|events|phases|none] ROM.bin|ROM.s19\n");
         return 1;
     }
     if (!load_rom(&m, argv[1]))
