@@ -5,8 +5,8 @@
 #include <string.h>
 
 enum { C = 1, V = 2, Z = 4, N = 8, I = 16, H = 32 };
-enum { NOP = 0x01, INCA = 0x4c, LDAA_IMM = 0x86, ADDA_IMM = 0x8b,
-       STAA_EXT = 0xb7 };
+enum { NOP = 0x01, PSHA = 0x36, INCA = 0x4c, LDAA_IMM = 0x86, ADDA_IMM = 0x8b,
+       LDS_IMM = 0x8e, STAA_EXT = 0xb7 };
 typedef enum { PHI1, PHI2_END } Phase;
 typedef enum { TRACE_INSN, TRACE_EVENTS, TRACE_PHASES, TRACE_NONE } TraceMode;
 
@@ -252,6 +252,53 @@ static void staa_ext(Machine *m, Slot *s, Phase phase)
     }
 }
 
+static void lds_imm(Machine *m, Slot *s, Phase phase)
+{
+    Registers *r = &m->cpu.r;
+    if (phase == PHI1) {
+        if (s->cycle == 5) {
+            uint8_t flags = (r->sp & 0x8000) ? N : 0;
+            if (r->sp == 0)
+                flags |= Z;
+            write_ccr(m, N | Z | V, flags);
+            s->cycle = 0;
+        }
+        return;
+    }
+
+    switch (s->cycle) {
+    case 2:
+        r->sp = (r->sp & 0x00ff) | ((uint16_t)fetch_operand(m, s, r->pc) << 8);
+        break;
+    case 3:
+        r->sp = (r->sp & 0xff00) |
+                fetch_operand(m, s, (uint16_t)(r->pc + 1));
+        request_fetch(&m->cpu, (uint16_t)(r->pc + 2));
+        break;
+    }
+}
+
+static void psha(Machine *m, Slot *s, Phase phase)
+{
+    if (phase != PHI2_END)
+        return;
+
+    Registers *r = &m->cpu.r;
+    switch (s->cycle) {
+    case 2:
+        (void)bus_read8(m, r->pc);
+        break;
+    case 3:
+        bus_write8(m, r->sp, r->a);
+        r->sp--;
+        break;
+    case 4:
+        request_fetch(&m->cpu, r->pc);
+        s->cycle = 0;
+        break;
+    }
+}
+
 static void nop(Machine *m, Slot *s, Phase phase)
 {
     if (phase == PHI2_END) {
@@ -270,6 +317,8 @@ static void step(Machine *m, Slot *s)
     case LDAA_IMM: ldaa_imm(m, s, m->phase); break;
     case ADDA_IMM: adda_imm(m, s, m->phase); break;
     case INCA:     inca(m, s, m->phase);     break;
+    case LDS_IMM:  lds_imm(m, s, m->phase);  break;
+    case PSHA:     psha(m, s, m->phase);     break;
     case STAA_EXT: staa_ext(m, s, m->phase); break;
     case NOP:      nop(m, s, m->phase);      break;
     default:       assert(0 && "invalid instruction slot");
@@ -292,6 +341,8 @@ static const struct {
     [LDAA_IMM] = { "LDAA", 2 },
     [ADDA_IMM] = { "ADDA", 2 },
     [INCA] = { "INCA", 1 },
+    [LDS_IMM] = { "LDS", 3 },
+    [PSHA] = { "PSHA", 1 },
     [STAA_EXT] = { "STAA", 3 },
     [NOP] = { "NOP", 1 },
 };
@@ -305,7 +356,8 @@ static void trace_instruction(Machine *m, const Slot *s)
     char text[16], flags[7];
     const char *name = instructions[s->opcode].name;
     if (s->size == 3)
-        snprintf(text, sizeof text, "%s $%02X%02X", name,
+        snprintf(text, sizeof text, "%s %s$%02X%02X", name,
+                 s->opcode == LDS_IMM ? "#" : "",
                  (unsigned)s->bytes[1], (unsigned)s->bytes[2]);
     else if (s->size == 2)
         snprintf(text, sizeof text, "%s #$%02X", name, (unsigned)s->bytes[1]);
