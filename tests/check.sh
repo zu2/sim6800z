@@ -30,7 +30,7 @@ check_trace()
             { echo "$status"; cat "$tmp/stderr"; } > "$tmp/actual.trace"
             ;;
         *)
-            if ! "$sim" --level=2 --trace="$2" "$1" > "$tmp/stdout" 2> "$tmp/actual.trace"; then
+            if ! "$sim" --level=4 --trace="$2" "$1" > "$tmp/stdout" 2> "$tmp/actual.trace"; then
                 cat "$tmp/actual.trace" >&2
                 return 1
             fi

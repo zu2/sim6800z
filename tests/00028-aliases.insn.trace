@@ -1,0 +1,38 @@
+PC    BYTES        INSTRUCTION  A  B  IX   SP   CCR
+FF00  8E 01 FF     LDS #$01FF   00 00 0000 0000 | IZ   |
+FF03  CE 00 80     LDX #$0080   00 00 0000 01FF | I    |
+FF06  86 93        LDAA #$93    00 00 0080 01FF | I    |
+FF08  97 80        STAA $80     93 00 0080 01FF | I N  |
+FF0A  C6 53        LDAB #$53    93 00 0080 01FF | I N  |
+FF0C  02           NOP*         93 53 0080 01FF | I    |
+FF0D  03           NOP*         93 53 0080 01FF | I    |
+FF0E  04           NOP*         93 53 0080 01FF | I    |
+FF0F  05           NOP*         93 53 0080 01FF | I    |
+FF10  4E           NOP*         93 53 0080 01FF | I    |
+FF11  5E           NOP*         93 53 0080 01FF | I    |
+FF12  1E           TBA*         93 53 0080 01FF | I    |
+FF13  42           COMA*        53 53 0080 01FF | I    |
+FF14  52           COMB*        AC 53 0080 01FF | I N C|
+FF15  61 00        NEG* $00,X   AC AC 0080 01FF | I N C|
+FF17  62 00        COM* $00,X   AC AC 0080 01FF | I   C|
+FF19  65 00        LSR* $00,X   AC AC 0080 01FF | I N C|
+FF1B  71 00 80     NEG* $0080   AC AC 0080 01FF | I    |
+FF1E  72 00 80     COM* $0080   AC AC 0080 01FF | I N C|
+FF21  75 00 80     LSR* $0080   AC AC 0080 01FF | I   C|
+FF24  CC 00 80     CPX* #$0080  AC AC 0080 01FF | I    |
+FF27  DC 80        CPX* $80     AC AC 0080 01FF | IZ   |
+FF29  EC 00        CPX* $00,X   AC AC 0080 01FF | I N  |
+FF2B  FC 00 80     CPX* $0080   AC AC 0080 01FF | I N  |
+FF2E  0C           CLC          AC AC 0080 01FF | I N  |
+FF2F  21 01        BCS* $FF32   AC AC 0080 01FF | I N  |
+FF31  01           NOP          AC AC 0080 01FF | I N  |
+FF32  0D           SEC          AC AC 0080 01FF | I N  |
+FF33  21 01        BCS* $FF36   AC AC 0080 01FF | I N C|
+FF36  CD 09        BSR* $FF41   AC AC 0080 01FF | I N C|
+FF41  39           RTS          AC AC 0080 01FD | I N C|
+FF38  ED 10        JSR* $10,X   AC AC 0080 01FF | I N C|
+0090  39           RTS          AC AC 0080 01FD | I N C|
+FF3A  FD FF 80     JSR* $FF80   AC AC 0080 01FF | I N C|
+FF80  39           RTS          AC AC 0080 01FD | I N C|
+FF3D  4F           CLRA         AC AC 0080 01FF | I N C|
+FF3E  B7 FE FF     STAA $FEFF   00 AC 0080 01FF | IZ   |
