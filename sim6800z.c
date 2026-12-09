@@ -1253,6 +1253,71 @@ static void branch(Machine *m, Slot *s, unsigned phase)
     }
 }
 
+static void jmp_idx(Machine *m, Slot *s, unsigned phase)
+{
+    Registers *r = &m->cpu.r;
+    switch (phase) {
+    case PHI2_END_AT(2):
+        s->address = (uint16_t)(r->ix + fetch_operand(m, s, r->pc));
+        r->pc++;
+        break;
+    case PHI2_END_AT(4):
+        request_fetch(&m->cpu, s->address);
+        s->active = false;
+        break;
+    default:
+        assert(0);
+    }
+}
+
+static void jmp_ext(Machine *m, Slot *s, unsigned phase)
+{
+    Registers *r = &m->cpu.r;
+    switch (phase) {
+    case PHI2_END_AT(2):
+        s->address = (uint16_t)fetch_operand(m, s, r->pc) << 8;
+        break;
+    case PHI2_END_AT(3):
+        s->address |= fetch_operand(m, s, (uint16_t)(r->pc + 1));
+        r->pc += 2;
+        request_fetch(&m->cpu, s->address);
+        s->active = false;
+        break;
+    default:
+        assert(0);
+    }
+}
+
+static void bsr_jsr_idx(Machine *m, Slot *s, unsigned phase)
+{
+    Registers *r = &m->cpu.r;
+    switch (phase) {
+    case PHI2_END_AT(2): {
+        uint8_t offset = fetch_operand(m, s, r->pc);
+        r->pc++;
+        if (s->bytes[0] == 0x8d)
+            s->address = branch_target(r->pc, offset);
+        else
+            s->address = (uint16_t)(r->ix + offset);
+        break;
+    }
+    case PHI2_END_AT(4):
+        bus_write8(m, r->sp, (uint8_t)r->pc);
+        r->sp--;
+        break;
+    case PHI2_END_AT(5):
+        bus_write8(m, r->sp, (uint8_t)(r->pc >> 8));
+        r->sp--;
+        break;
+    case PHI2_END_AT(8):
+        request_fetch(&m->cpu, s->address);
+        s->active = false;
+        break;
+    default:
+        assert(0);
+    }
+}
+
 static void jsr_ext(Machine *m, Slot *s, unsigned phase)
 {
     Registers *r = &m->cpu.r;
@@ -1515,19 +1580,24 @@ static const Instruction mc6800_instructions[256] = {
     UNARY_IDX(NEG), {0}, {0}, UNARY_IDX(COM),
     UNARY_IDX(LSR), {0}, UNARY_IDX(ROR), UNARY_IDX(ASR),
     UNARY_IDX(ASL), UNARY_IDX(ROL), UNARY_IDX(DEC), {0},
-    UNARY_IDX(INC), UNARY_IDX(TST), {0}, UNARY_IDX(CLR),
+    UNARY_IDX(INC), UNARY_IDX(TST),
+    { "JMP",  2, OPERAND_INDEXED, jmp_idx, jmp_idx_timing, PHI2_END_AT(5) },
+    UNARY_IDX(CLR),
     /* 70–7F */
     UNARY_EXT(NEG), {0}, {0}, UNARY_EXT(COM),
     UNARY_EXT(LSR), {0}, UNARY_EXT(ROR), UNARY_EXT(ASR),
     UNARY_EXT(ASL), UNARY_EXT(ROL), UNARY_EXT(DEC), {0},
-    UNARY_EXT(INC), UNARY_EXT(TST), {0}, UNARY_EXT(CLR),
+    UNARY_EXT(INC), UNARY_EXT(TST),
+    { "JMP",  3, OPERAND_PLAIN, jmp_ext, jmp_ext_timing, PHI2_END_AT(4) },
+    UNARY_EXT(CLR),
     /* 80–8F */
     ALU_IMM(SUBA), ALU_IMM(CMPA), ALU_IMM(SBCA), {0},
     ALU_IMM(ANDA), ALU_IMM(BITA), ALU_IMM(LDAA),
     { "STAA", 3, OPERAND_STORE_IMMEDIATE, st_imm, st_imm_timing, PHI2_END_AT(4) },
     ALU_IMM(EORA), ALU_IMM(ADCA), ALU_IMM(ORAA), ALU_IMM(ADDA),
     { "CPX",  3, OPERAND_IMMEDIATE, cpx_imm, cpx_imm_timing, PHI2_END_AT(4) },
-    {0}, { "LDS",  3, OPERAND_IMMEDIATE, lds_imm, lds_imm_timing, PHI2_END_AT(4) },
+    { "BSR",  2, OPERAND_RELATIVE, bsr_jsr_idx, bsr_jsr_idx_timing, PHI2_END_AT(9) },
+    { "LDS",  3, OPERAND_IMMEDIATE, lds_imm, lds_imm_timing, PHI2_END_AT(4) },
     { "STS",  4, OPERAND_STORE_IMMEDIATE, st16_imm, st16_imm_timing, PHI2_END_AT(5) },
     /* 90–9F */
     ALU_DIR(SUBA), ALU_DIR(CMPA), ALU_DIR(SBCA), {0},
@@ -1544,7 +1614,7 @@ static const Instruction mc6800_instructions[256] = {
     { "STAA", 2, OPERAND_INDEXED, st_idx, st_idx_timing, PHI2_END_AT(7) },
     ALU_IDX(EORA), ALU_IDX(ADCA), ALU_IDX(ORAA), ALU_IDX(ADDA),
     { "CPX",  2, OPERAND_INDEXED, cpx_idx, cpx_idx_timing, PHI2_END_AT(7) },
-    {0},
+    { "JSR",  2, OPERAND_INDEXED, bsr_jsr_idx, bsr_jsr_idx_timing, PHI2_END_AT(9) },
     { "LDS",  2, OPERAND_INDEXED, ld16_idx, ld16_idx_timing, PHI2_END_AT(7) },
     { "STS",  2, OPERAND_INDEXED, st16_idx, st16_idx_timing, PHI2_END_AT(8) },
     /* B0–BF */
@@ -1660,19 +1730,24 @@ static const Instruction mb8861_instructions[256] = {
     UNARY_IDX(NEG), {0}, {0}, UNARY_IDX(COM),
     UNARY_IDX(LSR), {0}, UNARY_IDX(ROR), UNARY_IDX(ASR),
     UNARY_IDX(ASL), UNARY_IDX(ROL), UNARY_IDX(DEC), {0},
-    UNARY_IDX(INC), UNARY_IDX(TST), {0}, UNARY_IDX(CLR),
+    UNARY_IDX(INC), UNARY_IDX(TST),
+    { "JMP",  2, OPERAND_INDEXED, jmp_idx, jmp_idx_timing, PHI2_END_AT(5) },
+    UNARY_IDX(CLR),
     /* 70–7F */
     UNARY_EXT(NEG), {0}, {0}, UNARY_EXT(COM),
     UNARY_EXT(LSR), {0}, UNARY_EXT(ROR), UNARY_EXT(ASR),
     UNARY_EXT(ASL), UNARY_EXT(ROL), UNARY_EXT(DEC), {0},
-    UNARY_EXT(INC), UNARY_EXT(TST), {0}, UNARY_EXT(CLR),
+    UNARY_EXT(INC), UNARY_EXT(TST),
+    { "JMP",  3, OPERAND_PLAIN, jmp_ext, jmp_ext_timing, PHI2_END_AT(4) },
+    UNARY_EXT(CLR),
     /* 80–8F */
     ALU_IMM(SUBA), ALU_IMM(CMPA), ALU_IMM(SBCA), {0},
     ALU_IMM(ANDA), ALU_IMM(BITA), ALU_IMM(LDAA),
     { "STAA", 3, OPERAND_STORE_IMMEDIATE, st_imm, st_imm_timing, PHI2_END_AT(4) },
     ALU_IMM(EORA), ALU_IMM(ADCA), ALU_IMM(ORAA), ALU_IMM(ADDA),
     { "CPX",  3, OPERAND_IMMEDIATE, cpx_imm, cpx_imm_timing, PHI2_END_AT(4) },
-    {0}, { "LDS",  3, OPERAND_IMMEDIATE, lds_imm, lds_imm_timing, PHI2_END_AT(4) },
+    { "BSR",  2, OPERAND_RELATIVE, bsr_jsr_idx, bsr_jsr_idx_timing, PHI2_END_AT(9) },
+    { "LDS",  3, OPERAND_IMMEDIATE, lds_imm, lds_imm_timing, PHI2_END_AT(4) },
     { "STS",  4, OPERAND_STORE_IMMEDIATE, st16_imm, st16_imm_timing, PHI2_END_AT(5) },
     /* 90–9F */
     ALU_DIR(SUBA), ALU_DIR(CMPA), ALU_DIR(SBCA), {0},
@@ -1689,7 +1764,7 @@ static const Instruction mb8861_instructions[256] = {
     { "STAA", 2, OPERAND_INDEXED, st_idx, st_idx_timing, PHI2_END_AT(7) },
     ALU_IDX(EORA), ALU_IDX(ADCA), ALU_IDX(ORAA), ALU_IDX(ADDA),
     { "CPX",  2, OPERAND_INDEXED, cpx_idx, cpx_idx_timing, PHI2_END_AT(7) },
-    {0},
+    { "JSR",  2, OPERAND_INDEXED, bsr_jsr_idx, bsr_jsr_idx_timing, PHI2_END_AT(9) },
     { "LDS",  2, OPERAND_INDEXED, ld16_idx, ld16_idx_timing, PHI2_END_AT(7) },
     { "STS",  2, OPERAND_INDEXED, st16_idx, st16_idx_timing, PHI2_END_AT(8) },
     /* B0–BF */

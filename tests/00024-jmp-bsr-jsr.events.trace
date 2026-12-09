@@ -1,0 +1,38 @@
+CYCLE  PHASE AB   DB RW VMA FETCH PC   ACCA ACCB IX   SP   CCR
+000001 phi2  FFFE FF R  1   -     ---- 00   00   0000 0000 | IZ   |
+000002 phi2  FFFF 00 R  1   -     FF00 00   00   0000 0000 | IZ   |
+000003 phi2  FF00 8E R  1   F     FF01 00   00   0000 0000 | IZ   |
+000004 phi2  FF01 01 R  1   -     FF01 00   00   0000 0100 | IZ   |
+000005 phi2  FF02 00 R  1   -     FF01 00   00   0000 0100 | IZ   |
+000006 phi1  ---- -- -  -   -     FF01 00   00   0000 0100 | I    |
+000006 phi2  FF03 CE R  1   F     FF04 00   00   0000 0100 | I    |
+000007 phi2  FF04 FE R  1   -     FF04 00   00   FE00 0100 | I    |
+000008 phi2  FF05 F0 R  1   -     FF04 00   00   FEF0 0100 | I    |
+000009 phi1  ---- -- -  -   -     FF04 00   00   FEF0 0100 | I N  |
+000009 phi2  FF06 7E R  1   F     FF07 00   00   FEF0 0100 | I N  |
+000010 phi2  FF07 FF R  1   -     FF07 00   00   FEF0 0100 | I N  |
+000011 phi2  FF08 12 R  1   -     FF09 00   00   FEF0 0100 | I N  |
+000012 phi2  FF12 8D R  1   F     FF13 00   00   FEF0 0100 | I N  |
+000013 phi2  FF13 FC R  1   -     FF14 00   00   FEF0 0100 | I N  |
+000015 phi2  0100 14 W  1   -     FF14 00   00   FEF0 00FF | I N  |
+000016 phi2  00FF FF W  1   -     FF14 00   00   FEF0 00FE | I N  |
+000020 phi2  FF10 39 R  1   F     FF11 00   00   FEF0 00FE | I N  |
+000021 phi2  FF11 01 R  1   -     FF11 00   00   FEF0 00FE | I N  |
+000022 phi2  ---- -- -  -   -     FF11 00   00   FEF0 00FF | I N  |
+000023 phi2  00FF FF R  1   -     FF11 00   00   FEF0 0100 | I N  |
+000024 phi2  0100 14 R  1   -     FF11 00   00   FEF0 0100 | I N  |
+000025 phi2  FF14 AD R  1   F     FF15 00   00   FEF0 0100 | I N  |
+000026 phi2  FF15 30 R  1   -     FF16 00   00   FEF0 0100 | I N  |
+000028 phi2  0100 16 W  1   -     FF16 00   00   FEF0 00FF | I N  |
+000029 phi2  00FF FF W  1   -     FF16 00   00   FEF0 00FE | I N  |
+000033 phi2  FF20 39 R  1   F     FF21 00   00   FEF0 00FE | I N  |
+000034 phi2  FF21 00 R  1   -     FF21 00   00   FEF0 00FE | I N  |
+000035 phi2  ---- -- -  -   -     FF21 00   00   FEF0 00FF | I N  |
+000036 phi2  00FF FF R  1   -     FF21 00   00   FEF0 0100 | I N  |
+000037 phi2  0100 16 R  1   -     FF21 00   00   FEF0 0100 | I N  |
+000038 phi2  FF16 6E R  1   F     FF17 00   00   FEF0 0100 | I N  |
+000039 phi2  FF17 34 R  1   -     FF18 00   00   FEF0 0100 | I N  |
+000042 phi2  FF24 B7 R  1   F     FF25 00   00   FEF0 0100 | I N  |
+000043 phi2  FF25 FE R  1   -     FF25 00   00   FEF0 0100 | I N  |
+000044 phi2  FF26 FF R  1   -     FF27 00   00   FEF0 0100 | I N  |
+000046 phi2  FEFF 00 W  1   -     FF27 00   00   FEF0 0100 | I N  |
