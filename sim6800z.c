@@ -237,6 +237,30 @@ static void ldaa_imm(Machine *m, Slot *s, unsigned phase)
     }
 }
 
+static void ldaa_idx(Machine *m, Slot *s, unsigned phase)
+{
+    Registers *r = &m->cpu.r;
+    switch (phase) {
+    case PHI2_END_AT(2):
+        s->address = (uint16_t)(r->ix + fetch_operand(m, s, r->pc));
+        r->pc++;
+        break;
+    case PHI2_END_AT(5):
+        s->alu.value = bus_read8(m, s->address);
+        request_fetch(&m->cpu, r->pc);
+        break;
+    case PHI2_END_AT(6):
+        r->a = s->alu.value;
+        break;
+    case PHI1_AT(7):
+        write_ccr(m, N | Z | V, nz(s->alu.value));
+        s->active = false;
+        break;
+    default:
+        assert(0);
+    }
+}
+
 static void adda_imm(Machine *m, Slot *s, unsigned phase)
 {
     Registers *r = &m->cpu.r;
@@ -319,6 +343,31 @@ static void lds_imm(Machine *m, Slot *s, unsigned phase)
         break;
     case PHI1_AT(5):
         if ((uint8_t)r->sp != 0)
+            write_ccr(m, Z, 0);
+        s->active = false;
+        break;
+    default:
+        assert(0);
+    }
+}
+
+static void ldx_imm(Machine *m, Slot *s, unsigned phase)
+{
+    Registers *r = &m->cpu.r;
+    switch (phase) {
+    case PHI2_END_AT(2):
+        r->ix = (r->ix & 0x00ff) | ((uint16_t)fetch_operand(m, s, r->pc) << 8);
+        break;
+    case PHI2_END_AT(3):
+        r->ix = (r->ix & 0xff00) |
+                fetch_operand(m, s, (uint16_t)(r->pc + 1));
+        request_fetch(&m->cpu, (uint16_t)(r->pc + 2));
+        break;
+    case PHI1_AT(4):
+        write_ccr(m, N | Z | V, nz((uint8_t)(r->ix >> 8)));
+        break;
+    case PHI1_AT(5):
+        if ((uint8_t)r->ix != 0)
             write_ccr(m, Z, 0);
         s->active = false;
         break;
@@ -532,7 +581,7 @@ static void nop(Machine *m, Slot *s, unsigned phase)
 END_INSTRUCTIONS
 #include "instruction-timing.inc"
 
-typedef enum { OPERAND_PLAIN, OPERAND_IMMEDIATE, OPERAND_RELATIVE } Operand;
+typedef enum { OPERAND_PLAIN, OPERAND_IMMEDIATE, OPERAND_RELATIVE, OPERAND_INDEXED } Operand;
 
 struct Instruction {
     const char *name;
@@ -607,7 +656,9 @@ static const Instruction mc6800_instructions[256] = {
     {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
     {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
     /* A0–AF */
-    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
+    {0}, {0}, {0}, {0}, {0}, {0},
+    { "LDAA", 2, OPERAND_INDEXED, ldaa_idx, ldaa_idx_timing, PHI2_END_AT(6) },
+    {0},
     {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
     /* B0–BF */
     {0}, {0}, {0}, {0},
@@ -620,7 +671,9 @@ static const Instruction mc6800_instructions[256] = {
     {0}, {0},
     /* C0–CF */
     {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
-    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
+    {0}, {0}, {0}, {0}, {0}, {0},
+    { "LDX",  3, OPERAND_IMMEDIATE, ldx_imm, ldx_imm_timing, PHI2_END_AT(4) },
+    {0},
     /* D0–DF */
     {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
     {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
@@ -696,7 +749,9 @@ static const Instruction mb8861_instructions[256] = {
     {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
     {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
     /* A0–AF */
-    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
+    {0}, {0}, {0}, {0}, {0}, {0},
+    { "LDAA", 2, OPERAND_INDEXED, ldaa_idx, ldaa_idx_timing, PHI2_END_AT(6) },
+    {0},
     {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
     /* B0–BF */
     {0}, {0}, {0}, {0},
@@ -709,7 +764,9 @@ static const Instruction mb8861_instructions[256] = {
     {0}, {0},
     /* C0–CF */
     {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
-    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
+    {0}, {0}, {0}, {0}, {0}, {0},
+    { "LDX",  3, OPERAND_IMMEDIATE, ldx_imm, ldx_imm_timing, PHI2_END_AT(4) },
+    {0},
     /* D0–DF */
     {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
     {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
@@ -776,6 +833,8 @@ static void trace_instruction(Machine *m, const Slot *s)
         snprintf(text, sizeof text, "%s $%04X", name,
                  (unsigned)branch_target((uint16_t)(t->insn_addr + s->size),
                                          s->bytes[1]));
+    else if (s->insn->operand == OPERAND_INDEXED)
+        snprintf(text, sizeof text, "%s $%02X,X", name, (unsigned)s->bytes[1]);
     else if (s->size == 3)
         snprintf(text, sizeof text, "%s %s$%02X%02X", name,
                  s->insn->operand == OPERAND_IMMEDIATE ? "#" : "",
