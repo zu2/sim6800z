@@ -334,6 +334,114 @@ static void bne(Machine *m, Slot *s, Phase phase)
     }
 }
 
+static void jsr_ext(Machine *m, Slot *s, Phase phase)
+{
+    if (phase != PHI2_END)
+        return;
+
+    Registers *r = &m->cpu.r;
+    switch (s->cycle) {
+    case 2:
+        s->address = (uint16_t)fetch_operand(m, s, r->pc) << 8;
+        break;
+    case 3:
+        s->address |= fetch_operand(m, s, (uint16_t)(r->pc + 1));
+        r->pc += 2;
+        break;
+    case 4:
+        (void)bus_read8(m, s->address);
+        break;
+    case 5:
+        bus_write8(m, r->sp, (uint8_t)r->pc);
+        r->sp--;
+        break;
+    case 6:
+        bus_write8(m, r->sp, (uint8_t)(r->pc >> 8));
+        r->sp--;
+        break;
+    case 9:
+        /* JSR reads the low byte of the target again after stacking PC. */
+        s->address &= 0xff00;
+        s->address |= bus_read8(m, (uint16_t)(r->pc - 1));
+        request_fetch(&m->cpu, s->address);
+        s->cycle = 0;
+        break;
+    }
+}
+
+static void rts(Machine *m, Slot *s, Phase phase)
+{
+    if (phase != PHI2_END)
+        return;
+
+    Registers *r = &m->cpu.r;
+    switch (s->cycle) {
+    case 2:
+        (void)bus_read8(m, r->pc);
+        break;
+    case 3:
+        r->sp++;
+        break;
+    case 4:
+        s->address = (uint16_t)bus_read8(m, r->sp) << 8;
+        r->sp++;
+        break;
+    case 5:
+        s->address |= bus_read8(m, r->sp);
+        request_fetch(&m->cpu, s->address);
+        s->cycle = 0;
+        break;
+    }
+}
+
+static void swi(Machine *m, Slot *s, Phase phase)
+{
+    Registers *r = &m->cpu.r;
+    if (phase == PHI1) {
+        if (s->cycle == 11)
+            write_ccr(m, I, I);
+        return;
+    }
+
+    /* SP holds the address of the second byte until CCR is stacked. */
+    switch (s->cycle) {
+    case 2:
+        (void)bus_read8(m, r->pc);
+        break;
+    case 3:
+        bus_write8(m, r->sp, (uint8_t)r->pc);
+        r->sp--;
+        break;
+    case 4:
+        bus_write8(m, r->sp, (uint8_t)(r->pc >> 8));
+        break;
+    case 5:
+        bus_write8(m, (uint16_t)(r->sp - 1), (uint8_t)r->ix);
+        break;
+    case 6:
+        bus_write8(m, (uint16_t)(r->sp - 2), (uint8_t)(r->ix >> 8));
+        break;
+    case 7:
+        bus_write8(m, (uint16_t)(r->sp - 3), r->a);
+        break;
+    case 8:
+        bus_write8(m, (uint16_t)(r->sp - 4), r->b);
+        break;
+    case 9:
+        bus_write8(m, (uint16_t)(r->sp - 5), (uint8_t)(0xc0 | r->cc));
+        r->sp -= 6;
+        break;
+    case 11:
+        s->address = (uint16_t)bus_read8(m, 0xfffa) << 8;
+        break;
+    case 12:
+        s->address |= bus_read8(m, 0xfffb);
+        request_fetch(&m->cpu, s->address);
+        s->cycle = 0;
+        break;
+    }
+}
+
 static void nop(Machine *m, Slot *s, Phase phase)
 {
     if (phase == PHI2_END) {
@@ -376,7 +484,10 @@ static const Instruction mc6800_instructions[256] = {
     {0},
     { "PSHA", 1, OPERAND_PLAIN, psha },
     {0},
-    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
+    {0},
+    { "RTS",  1, OPERAND_PLAIN, rts },
+    {0}, {0}, {0}, {0}, {0},
+    { "SWI",  1, OPERAND_PLAIN, swi },
     /* 40–4F */
     {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
     {0}, {0}, {0}, {0},
@@ -419,7 +530,9 @@ static const Instruction mc6800_instructions[256] = {
     {0},
     {0},
     { "STAA", 3, OPERAND_PLAIN, staa_ext },
-    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
+    {0}, {0}, {0}, {0}, {0},
+    { "JSR",  3, OPERAND_PLAIN, jsr_ext },
+    {0}, {0},
     /* C0–CF */
     {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
     {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
@@ -458,7 +571,10 @@ static const Instruction mb8861_instructions[256] = {
     {0},
     { "PSHA", 1, OPERAND_PLAIN, psha },
     {0},
-    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
+    {0},
+    { "RTS",  1, OPERAND_PLAIN, rts },
+    {0}, {0}, {0}, {0}, {0},
+    { "SWI",  1, OPERAND_PLAIN, swi },
     /* 40–4F */
     {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
     {0}, {0}, {0}, {0},
@@ -501,7 +617,9 @@ static const Instruction mb8861_instructions[256] = {
     {0},
     {0},
     { "STAA", 3, OPERAND_PLAIN, staa_ext },
-    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
+    {0}, {0}, {0}, {0}, {0},
+    { "JSR",  3, OPERAND_PLAIN, jsr_ext },
+    {0}, {0},
     /* C0–CF */
     {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
     {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
