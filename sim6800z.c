@@ -57,6 +57,8 @@ typedef struct {
     unsigned current;
     Registers r;
     uint16_t fetch_addr;
+    bool irq_low, irq_sample;
+    bool nmi_low, nmi_sample, nmi_pending;
 } Cpu;
 
 typedef struct {
@@ -159,8 +161,10 @@ static bool peek8(const Machine *m, uint16_t addr, uint8_t *value)
 static uint8_t bus_read8(Machine *m, uint16_t addr)
 {
     uint8_t value = m->memory[addr];
-    if (acia_selected(&m->acia, addr))
+    if (acia_selected(&m->acia, addr)) {
         value = acia_read(&m->acia, addr - m->acia.base, m->cycle);
+        m->cpu.irq_low = (acia_status(&m->acia) & 0x80) != 0;
+    }
     trace_bus(m, 'R', addr, value);
     return value;
 }
@@ -173,6 +177,7 @@ static void bus_write8(Machine *m, uint16_t addr, uint8_t value)
         m->stopped = true;
     } else if (acia_selected(&m->acia, addr)) {
         acia_write(&m->acia, addr - m->acia.base, value, m->cycle);
+        m->cpu.irq_low = (acia_status(&m->acia) & 0x80) != 0;
     } else if (!m->rom[addr]) {
         m->memory[addr] = value;
     }
@@ -1661,7 +1666,7 @@ static void rti_3a(Machine *m, Slot *s, unsigned phase)
     }
 }
 
-static void swi(Machine *m, Slot *s, unsigned phase)
+static void interrupt_entry(Machine *m, Slot *s, unsigned phase)
 {
     Registers *r = &m->cpu.r;
     switch (phase) {
@@ -1690,16 +1695,19 @@ static void swi(Machine *m, Slot *s, unsigned phase)
     case PHI2_END_AT(9):
         bus_write8(m, (uint16_t)(r->sp - 5), (uint8_t)(0xc0 | r->cc));
         r->sp -= 6;
+        if (s->address == 0xfff8 && m->cpu.nmi_pending) {
+            s->address = 0xfffc;
+            m->cpu.nmi_pending = false;
+        }
         break;
     case PHI1_AT(11):
         write_ccr(m, I, I);
         break;
     case PHI2_END_AT(11):
-        s->address = (uint16_t)bus_read8(m, 0xfffa) << 8;
+        s->alu.value = bus_read8(m, s->address);
         break;
     case PHI2_END_AT(12):
-        s->address |= bus_read8(m, 0xfffb);
-        request_fetch(&m->cpu, s->address);
+        request_fetch(&m->cpu, (uint16_t)s->alu.value << 8 | bus_read8(m, s->address + 1));
         s->active = false;
         break;
     default:
@@ -1752,6 +1760,11 @@ struct Instruction {
     { #name, 3, OPERAND_PLAIN, alu_ext, alu_ext_timing, PHI2_END_AT(5) }
 
 #define NOP_ALIAS { "NOP*", 1, OPERAND_PLAIN, nop, nop_timing, PHI2_END_AT(3) }
+
+static const Instruction hardware_interrupt[] = {
+    { "IRQ", 0, OPERAND_PLAIN, interrupt_entry, interrupt_entry_timing, PHI2_END_AT(13) },
+    { "NMI", 0, OPERAND_PLAIN, interrupt_entry, interrupt_entry_timing, PHI2_END_AT(13) },
+};
 
 static const Instruction mc6800_instructions[256] = {
     /* 00–0F */
@@ -1818,7 +1831,7 @@ static const Instruction mc6800_instructions[256] = {
     { "HCF*", 1, OPERAND_PLAIN, hcf_stack, hcf_stack_timing, 0 },
     { "HCF*", 1, OPERAND_PLAIN, hcf_stack, hcf_stack_timing, 0 },
     {0},
-    { "SWI",  1, OPERAND_PLAIN, swi, swi_timing, PHI2_END_AT(13) },
+    { "SWI",  1, OPERAND_PLAIN, interrupt_entry, interrupt_entry_timing, PHI2_END_AT(13) },
     /* 40–4F */
     UNARY_ACC(NEGA), UNARY_ACC(NEGA*), UNARY_ACC(COMA*), UNARY_ACC(COMA),
     UNARY_ACC(LSRA), UNARY_ACC(LSRA*), UNARY_ACC(RORA), UNARY_ACC(ASRA),
@@ -1979,7 +1992,7 @@ static const Instruction mb8861_instructions[256] = {
     {0},
     { "RTI",  1, OPERAND_PLAIN, rti, rti_timing, PHI2_END_AT(11) },
     {0}, {0}, {0},
-    { "SWI",  1, OPERAND_PLAIN, swi, swi_timing, PHI2_END_AT(13) },
+    { "SWI",  1, OPERAND_PLAIN, interrupt_entry, interrupt_entry_timing, PHI2_END_AT(13) },
     /* 40–4F */
     UNARY_ACC(NEGA), {0}, {0}, UNARY_ACC(COMA),
     UNARY_ACC(LSRA), {0}, UNARY_ACC(RORA), UNARY_ACC(ASRA),
@@ -2191,17 +2204,28 @@ static inline bool run_cycle(Machine *m, bool trace)
     }
 
     begin_phase(m, PHI2_END, trace);
+    bool nmi_edge = c->nmi_low && !c->nmi_sample;
+    c->nmi_sample = c->nmi_low;
+    if (!phi2->fetch)
+        c->nmi_pending |= nmi_edge;
     if (phi2->fetch) {
         phi2->fetch = false;
         uint16_t addr = c->fetch_addr;
         uint8_t opcode = bus_read8(m, addr);
         if (trace)
             t->fetch = true;
-        c->r.pc = (uint16_t)(addr + 1);
+        bool take_nmi = c->nmi_pending;
+        bool interrupted_fetch = take_nmi || c->irq_sample;
+        c->r.pc = interrupted_fetch ? addr : (uint16_t)(addr + 1);
         run_phase_jobs(m, phi2);
         if (trace)
             trace_phase(m);
         const Instruction *insn = &c->instructions[opcode];
+        if (interrupted_fetch) {
+            insn = &hardware_interrupt[take_nmi];
+            c->nmi_pending = false;
+        }
+        c->nmi_pending |= nmi_edge;
         if (insn->step == NULL) {
             char flags[7];
             format_ccr(flags, c->r.cc);
@@ -2222,8 +2246,12 @@ static inline bool run_cycle(Machine *m, bool trace)
         assert(!s->active);
         *s = (Slot){
             .step = insn->step, .insn = insn, .active = true,
-            .bytes = { opcode }, .size = 1
+            .bytes = { opcode }, .size = interrupted_fetch ? 0 : 1
         };
+        if (interrupted_fetch)
+            s->address = take_nmi ? 0xfffc : 0xfff8;
+        else if (insn->step == interrupt_entry)
+            s->address = 0xfffa;
         reserve_instruction(c, tick + 1, insn);
         if (trace && t->mode == TRACE_INSN) {
             t->insn_addr = addr;
@@ -2236,6 +2264,7 @@ static inline bool run_cycle(Machine *m, bool trace)
             trace_phase(m);
         }
     }
+    c->irq_sample = c->irq_low && !(c->r.cc & I);
     return true;
 }
 
@@ -2248,6 +2277,7 @@ static inline bool run(Machine *m, bool trace)
                 m->status = 1;
                 return false;
             }
+            m->cpu.irq_low = (acia_status(&m->acia) & 0x80) != 0;
         }
         if (interrupted) {
             m->status = 128 + interrupted;
