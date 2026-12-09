@@ -84,6 +84,7 @@ struct Machine {
     Trace trace;
     uint8_t memory[65536];
     unsigned rom_base;  /* Bottom of a top-aligned BIN image. */
+    bool io_page[256];
     Acia acia;
     MikbugPia mikbug;
     unsigned pia_base;  /* 65536 when absent */
@@ -169,7 +170,7 @@ static bool peek8(const Machine *m, uint16_t addr, uint8_t *value)
     return true;
 }
 
-static uint8_t bus_read8(Machine *m, uint16_t addr)
+static uint8_t read_io_page(Machine *m, uint16_t addr)
 {
     uint8_t value = m->memory[addr];
     if (m->memio && addr == 0xfefd) {
@@ -199,6 +200,15 @@ static uint8_t bus_read8(Machine *m, uint16_t addr)
             m->stopped = true;
         }
     }
+    trace_bus(m, 'R', addr, value);
+    return value;
+}
+
+static inline uint8_t bus_read8(Machine *m, uint16_t addr)
+{
+    if (m->io_page[addr >> 8])
+        return read_io_page(m, addr);
+    uint8_t value = m->memory[addr];
     trace_bus(m, 'R', addr, value);
     return value;
 }
@@ -2740,6 +2750,11 @@ int main(int argc, char **argv)
     a->console = a->enabled && !m.mikbug.tty.connected;
     if (a->enabled)
         a->page[a->base >> 8] = a->page[(a->base + 1) >> 8] = true;
+    memcpy(m.io_page, a->page, sizeof m.io_page);
+    if (have_pia)
+        m.io_page[m.pia_base >> 8] = m.io_page[(m.pia_base + 3) >> 8] = true;
+    if (m.memio)
+        m.io_page[0xfe] = true;
     if (a->enabled || have_pia || m.memio) {
         if (!open_tty(local_echo)) {
             perror("stdin");
