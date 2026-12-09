@@ -303,27 +303,30 @@ static uint16_t branch_target(uint16_t next_pc, uint8_t displacement)
 
 static bool branch_taken(uint8_t opcode, uint8_t cc)
 {
-    bool less = ((cc & N) != 0) != ((cc & V) != 0);
-
-    switch (opcode) {
-    case 0x20: return true;                        /* BRA */
-    case 0x22: return !(cc & (C | Z));             /* BHI */
-    case 0x23: return cc & (C | Z);                /* BLS */
-    case 0x24: return !(cc & C);                   /* BCC */
-    case 0x21:                                     /* BCS* */
-    case 0x25: return cc & C;                      /* BCS */
-    case 0x26: return !(cc & Z);                   /* BNE */
-    case 0x27: return cc & Z;                      /* BEQ */
-    case 0x28: return !(cc & V);                   /* BVC */
-    case 0x29: return cc & V;                      /* BVS */
-    case 0x2a: return !(cc & N);                   /* BPL */
-    case 0x2b: return cc & N;                      /* BMI */
-    case 0x2c: return !less;                       /* BGE */
-    case 0x2d: return less;                        /* BLT */
-    case 0x2e: return !(cc & Z) && !less;          /* BGT */
-    case 0x2f: return (cc & Z) || less;            /* BLE */
-    default: assert(0); return false;
-    }
+    enum { INVERT = 0x80, SIGNED = 0x40 };
+    static const uint8_t condition[16] = {
+        [0x0] = INVERT,                     /* BRA */
+        [0x1] = C,                          /* BCS* */
+        [0x2] = INVERT | C | Z,             /* BHI */
+        [0x3] = C | Z,                      /* BLS */
+        [0x4] = INVERT | C,                 /* BCC */
+        [0x5] = C,                          /* BCS */
+        [0x6] = INVERT | Z,                 /* BNE */
+        [0x7] = Z,                          /* BEQ */
+        [0x8] = INVERT | V,                 /* BVC */
+        [0x9] = V,                          /* BVS */
+        [0xa] = INVERT | N,                 /* BPL */
+        [0xb] = N,                          /* BMI */
+        [0xc] = INVERT | SIGNED | N,        /* BGE */
+        [0xd] = SIGNED | N,                 /* BLT */
+        [0xe] = INVERT | SIGNED | N | Z,    /* BGT */
+        [0xf] = SIGNED | N | Z,             /* BLE */
+    };
+    assert((opcode & 0xf0) == 0x20);
+    uint8_t test = condition[opcode & 15];
+    if (test & SIGNED)
+        cc ^= (cc & V) << 2;
+    return ((cc & test & 15) != 0) != ((test & INVERT) != 0);
 }
 
 static AluOut sub8(uint8_t a, uint8_t b, unsigned borrow)
