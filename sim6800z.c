@@ -713,6 +713,54 @@ static void ldx_imm(Machine *m, Slot *s, unsigned phase)
     }
 }
 
+static void inx_dex(Machine *m, Slot *s, unsigned phase)
+{
+    Registers *r = &m->cpu.r;
+    switch (phase) {
+    case PHI2_END_AT(2):
+        (void)bus_read8(m, r->pc);
+        break;
+    case PHI2_END_AT(3):
+        if (s->bytes[0] == 0x08)
+            r->ix++;
+        else
+            r->ix--;
+        s->alu.flags = r->ix == 0 ? Z : 0;
+        break;
+    case PHI2_END_AT(4):
+        request_fetch(&m->cpu, r->pc);
+        break;
+    case PHI1_AT(6):
+        write_ccr(m, Z, s->alu.flags);
+        s->active = false;
+        break;
+    default:
+        assert(0);
+    }
+}
+
+static void ins_des(Machine *m, Slot *s, unsigned phase)
+{
+    Registers *r = &m->cpu.r;
+    switch (phase) {
+    case PHI2_END_AT(2):
+        (void)bus_read8(m, r->pc);
+        break;
+    case PHI2_END_AT(3):
+        if (s->bytes[0] == 0x31)
+            r->sp++;
+        else
+            r->sp--;
+        break;
+    case PHI2_END_AT(4):
+        request_fetch(&m->cpu, r->pc);
+        s->active = false;
+        break;
+    default:
+        assert(0);
+    }
+}
+
 static void push_acc(Machine *m, Slot *s, unsigned phase)
 {
     Registers *r = &m->cpu.r;
@@ -975,7 +1023,9 @@ static const Instruction mc6800_instructions[256] = {
     {0},
     {0},
     {0}, {0}, {0}, {0},
-    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
+    { "INX",  1, OPERAND_PLAIN, inx_dex, inx_dex_timing, PHI2_END_AT(5) },
+    { "DEX",  1, OPERAND_PLAIN, inx_dex, inx_dex_timing, PHI2_END_AT(5) },
+    {0}, {0}, {0}, {0}, {0}, {0},
     /* 10–1F */
     {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
     {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
@@ -997,10 +1047,11 @@ static const Instruction mc6800_instructions[256] = {
     { "BGT",  2, OPERAND_RELATIVE, branch, branch_timing, PHI2_END_AT(5) },
     { "BLE",  2, OPERAND_RELATIVE, branch, branch_timing, PHI2_END_AT(5) },
     /* 30–3F */
-    {0}, {0},
+    {0},
+    { "INS",  1, OPERAND_PLAIN, ins_des, ins_des_timing, PHI2_END_AT(5) },
     { "PULA", 1, OPERAND_PLAIN, pull_acc, pull_acc_timing, PHI2_END_AT(5) },
     { "PULB", 1, OPERAND_PLAIN, pull_acc, pull_acc_timing, PHI2_END_AT(5) },
-    {0},
+    { "DES",  1, OPERAND_PLAIN, ins_des, ins_des_timing, PHI2_END_AT(5) },
     {0},
     { "PSHA", 1, OPERAND_PLAIN, push_acc, push_acc_timing, PHI2_END_AT(5) },
     { "PSHB", 1, OPERAND_PLAIN, push_acc, push_acc_timing, PHI2_END_AT(5) },
@@ -1088,7 +1139,9 @@ static const Instruction mb8861_instructions[256] = {
     {0},
     {0},
     {0}, {0}, {0}, {0},
-    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
+    { "INX",  1, OPERAND_PLAIN, inx_dex, inx_dex_timing, PHI2_END_AT(5) },
+    { "DEX",  1, OPERAND_PLAIN, inx_dex, inx_dex_timing, PHI2_END_AT(5) },
+    {0}, {0}, {0}, {0}, {0}, {0},
     /* 10–1F */
     {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
     {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
@@ -1110,10 +1163,11 @@ static const Instruction mb8861_instructions[256] = {
     { "BGT",  2, OPERAND_RELATIVE, branch, branch_timing, PHI2_END_AT(5) },
     { "BLE",  2, OPERAND_RELATIVE, branch, branch_timing, PHI2_END_AT(5) },
     /* 30–3F */
-    {0}, {0},
+    {0},
+    { "INS",  1, OPERAND_PLAIN, ins_des, ins_des_timing, PHI2_END_AT(5) },
     { "PULA", 1, OPERAND_PLAIN, pull_acc, pull_acc_timing, PHI2_END_AT(5) },
     { "PULB", 1, OPERAND_PLAIN, pull_acc, pull_acc_timing, PHI2_END_AT(5) },
-    {0},
+    { "DES",  1, OPERAND_PLAIN, ins_des, ins_des_timing, PHI2_END_AT(5) },
     {0},
     { "PSHA", 1, OPERAND_PLAIN, push_acc, push_acc_timing, PHI2_END_AT(5) },
     { "PSHB", 1, OPERAND_PLAIN, push_acc, push_acc_timing, PHI2_END_AT(5) },

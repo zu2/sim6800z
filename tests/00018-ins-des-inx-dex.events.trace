@@ -1,0 +1,31 @@
+CYCLE  PHASE AB   DB RW VMA FETCH PC   ACCA ACCB IX   SP   CCR
+000001 phi2  FFFE FF R  1   -     ---- 00   00   0000 0000 | IZ   |
+000002 phi2  FFFF 00 R  1   -     FF00 00   00   0000 0000 | IZ   |
+000003 phi2  FF00 8E R  1   F     FF01 00   00   0000 0000 | IZ   |
+000004 phi2  FF01 01 R  1   -     FF01 00   00   0000 0100 | IZ   |
+000005 phi2  FF02 00 R  1   -     FF01 00   00   0000 0100 | IZ   |
+000006 phi1  ---- -- -  -   -     FF01 00   00   0000 0100 | I    |
+000006 phi2  FF03 CE R  1   F     FF04 00   00   0000 0100 | I    |
+000007 phi2  FF04 FF R  1   -     FF04 00   00   FF00 0100 | I    |
+000008 phi2  FF05 FF R  1   -     FF04 00   00   FFFF 0100 | I    |
+000009 phi1  ---- -- -  -   -     FF04 00   00   FFFF 0100 | I N  |
+000009 phi2  FF06 34 R  1   F     FF07 00   00   FFFF 0100 | I N  |
+000010 phi2  FF07 31 R  1   -     FF07 00   00   FFFF 0100 | I N  |
+000011 phi2  ---- -- -  -   -     FF07 00   00   FFFF 00FF | I N  |
+000013 phi2  FF07 31 R  1   F     FF08 00   00   FFFF 00FF | I N  |
+000014 phi2  FF08 08 R  1   -     FF08 00   00   FFFF 00FF | I N  |
+000015 phi2  ---- -- -  -   -     FF08 00   00   FFFF 0100 | I N  |
+000017 phi2  FF08 08 R  1   F     FF09 00   00   FFFF 0100 | I N  |
+000018 phi2  FF09 09 R  1   -     FF09 00   00   FFFF 0100 | I N  |
+000019 phi2  ---- -- -  -   -     FF09 00   00   0000 0100 | I N  |
+000021 phi2  FF09 09 R  1   F     FF0A 00   00   0000 0100 | I N  |
+000022 phi1  ---- -- -  -   -     FF0A 00   00   0000 0100 | IZN  |
+000022 phi2  FF0A 01 R  1   -     FF0A 00   00   0000 0100 | IZN  |
+000023 phi2  ---- -- -  -   -     FF0A 00   00   FFFF 0100 | IZN  |
+000025 phi2  FF0A 01 R  1   F     FF0B 00   00   FFFF 0100 | IZN  |
+000026 phi1  ---- -- -  -   -     FF0B 00   00   FFFF 0100 | I N  |
+000026 phi2  FF0B B7 R  1   -     FF0B 00   00   FFFF 0100 | I N  |
+000027 phi2  FF0B B7 R  1   F     FF0C 00   00   FFFF 0100 | I N  |
+000028 phi2  FF0C FE R  1   -     FF0C 00   00   FFFF 0100 | I N  |
+000029 phi2  FF0D FF R  1   -     FF0E 00   00   FFFF 0100 | I N  |
+000031 phi2  FEFF 00 W  1   -     FF0E 00   00   FFFF 0100 | I N  |
