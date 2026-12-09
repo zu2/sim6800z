@@ -265,11 +265,11 @@ static void lds_imm(Machine *m, Slot *s, Phase phase)
 {
     Registers *r = &m->cpu.r;
     if (phase == PHI1) {
-        if (s->cycle == 5) {
-            uint8_t flags = (r->sp & 0x8000) ? N : 0;
-            if (r->sp == 0)
-                flags |= Z;
-            write_ccr(m, N | Z | V, flags);
+        if (s->cycle == 4) {
+            write_ccr(m, N | Z | V, nz((uint8_t)(r->sp >> 8)));
+        } else if (s->cycle == 5) {
+            if ((uint8_t)r->sp != 0)
+                write_ccr(m, Z, 0);
             s->cycle = 0;
         }
         return;
