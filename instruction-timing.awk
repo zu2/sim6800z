@@ -11,6 +11,16 @@ function finish() {
     if (!count)
         fail("no phase cases in " name)
     print "0 };"
+    if (name !~ /^(hcf_direct|hcf_stack|interrupt_entry|interrupt_vector)$/) {
+        print "static void fast_" name "(Machine *m, Slot *s) {"
+        for (i = 1; i <= last; i++)
+            if (i in calls)
+                print "    " name "(m, s, " calls[i] ");"
+        print "}"
+        handlers[++total] = name
+    }
+    for (i in calls) delete calls[i]
+    last = 0
     name = ""
 }
 
@@ -50,10 +60,22 @@ function finish() {
     sub(/:.*/, "", phase)
     gsub(/[[:space:]]/, "", phase)
     printf "%s, ", phase
+    n = phase
+    sub(/^[^(]*\(/, "", n)
+    tick = 2 * int(n) + (phase ~ /^PHI2/)
+    calls[tick] = phase
+    if (tick > last) last = tick
     count++
 }
 
 END {
     if (!failed && (!started || inside))
         fail("missing instruction marker")
+    print "static const struct {"
+    print "    void (*step)(Machine *, Slot *, unsigned);"
+    print "    void (*fast)(Machine *, Slot *);"
+    print "} fast_handlers[] = {"
+    for (i = 1; i <= total; i++)
+        print "    { " handlers[i] ", fast_" handlers[i] " },"
+    print "};"
 }

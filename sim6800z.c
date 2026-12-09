@@ -152,6 +152,8 @@ static void begin_phase(Machine *m, Phase phase, bool trace)
 
 static void trace_bus(Machine *m, char rw, uint16_t addr, uint8_t data)
 {
+    if (m->trace.mode == TRACE_NONE || m->trace.mode == TRACE_INSN)
+        return;
     assert(!m->trace.rw);
     m->trace.rw = rw;
     m->trace.addr = addr;
@@ -2263,6 +2265,22 @@ static const char opcode_levels[] =
     "1113111111113311"
     "1113111111113311";
 
+static bool invalid_opcode(Machine *m, uint16_t addr, uint8_t opcode, const Instruction *insn)
+{
+    char flags[7];
+    format_ccr(flags, m->cpu.r.cc);
+    fprintf(stderr, "%04X  %02X           %-12s %02X %02X %04X %04X |%s|  ",
+            (unsigned)addr, (unsigned)opcode, insn->name ? insn->name : "?",
+            (unsigned)m->cpu.r.a, (unsigned)m->cpu.r.b, (unsigned)m->cpu.r.ix,
+            (unsigned)m->cpu.r.sp, flags);
+    if ((unsigned)(opcode_levels[opcode] - '0') > m->level)
+        fprintf(stderr, "disabled at level %u\n", m->level);
+    else
+        fputs("unsupported opcode\n", stderr);
+    m->status = opcode ? opcode : 1;
+    return false;
+}
+
 static inline bool run_cycle(Machine *m, bool trace)
 {
     Cpu *c = &m->cpu;
@@ -2309,20 +2327,8 @@ static inline bool run_cycle(Machine *m, bool trace)
             c->nmi_pending = false;
         }
         c->nmi_pending |= nmi_edge;
-        if (insn->step == NULL) {
-            char flags[7];
-            format_ccr(flags, c->r.cc);
-            fprintf(stderr, "%04X  %02X           %-12s %02X %02X %04X %04X |%s|  ",
-                    (unsigned)addr, (unsigned)opcode, insn->name ? insn->name : "?",
-                    (unsigned)c->r.a, (unsigned)c->r.b, (unsigned)c->r.ix,
-                    (unsigned)c->r.sp, flags);
-            if ((unsigned)(opcode_levels[opcode] - '0') > m->level)
-                fprintf(stderr, "disabled at level %u\n", m->level);
-            else
-                fputs("unsupported opcode\n", stderr);
-            m->status = opcode ? opcode : 1;
-            return false;
-        }
+        if (!insn->step)
+            return invalid_opcode(m, addr, opcode, insn);
 
         /* Reset reads the vector in cycles 1 and 2. */
         m->insn_cycle = m->cycle - 3;
@@ -2359,27 +2365,108 @@ static inline bool run_cycle(Machine *m, bool trace)
     return true;
 }
 
-static inline bool run(Machine *m, bool trace)
+static inline bool service_devices(Machine *m)
 {
-    while (!m->stopped) {
-        if (m->cycle >= m->acia.due) {
-            if (!acia_service(&m->acia, m->cycle)) {
-                perror("ACIA");
-                m->status = 1;
-                return false;
-            }
-            m->cpu.irq_low = (acia_status(&m->acia) & 0x80) != 0;
-        }
-        if (m->cycle >= m->mikbug.tty.tx_sample && !mikbug_sample(&m->mikbug)) {
-            perror("MIKBUG terminal");
+    if (m->cycle >= m->acia.due) {
+        if (!acia_service(&m->acia, m->cycle)) {
+            perror("ACIA");
             m->status = 1;
             return false;
         }
-        if (interrupted) {
-            m->status = 128 + interrupted;
+        m->cpu.irq_low = (acia_status(&m->acia) & 0x80) != 0;
+    }
+    if (m->cycle >= m->mikbug.tty.tx_sample && !mikbug_sample(&m->mikbug)) {
+        perror("MIKBUG terminal");
+        m->status = 1;
+        return false;
+    }
+    if (interrupted) {
+        m->status = 128 + interrupted;
+        return false;
+    }
+    return true;
+}
+
+static inline bool run(Machine *m, bool trace)
+{
+    while (!m->stopped) {
+        if (!service_devices(m))
             return false;
-        }
         if (!run_cycle(m, trace))
+            return false;
+    }
+    return true;
+}
+
+/* These instructions already have a sequencer for stacking, waiting and
+   reading the vector. Stop before the next opcode fetch. */
+static bool run_special(Machine *m, Slot slot, bool trace)
+{
+    Cpu *c = &m->cpu;
+    c->slots[c->current] = slot;
+    reserve_instruction(c, (unsigned)m->cycle * 2 + 1, slot.insn);
+    while (!m->stopped) {
+        PhasePlan *next = &c->plan[((unsigned)m->cycle * 2 + 3) & (PHASE_PLAN_SIZE - 1)];
+        if (next->fetch) {
+            next->fetch = false;
+            break;
+        }
+        if (!service_devices(m) || !run_cycle(m, trace))
+            return false;
+    }
+    m->cycle++;
+    return true;
+}
+
+static bool run_fast(Machine *m, bool trace)
+{
+    Cpu *c = &m->cpu;
+    void (*steps[256])(Machine *, Slot *) = {0};
+    for (unsigned i = 0; i < 256; i++)
+        for (unsigned j = 0; j < sizeof fast_handlers / sizeof fast_handlers[0]; j++)
+            if (c->instructions[i].step == fast_handlers[j].step) {
+                steps[i] = fast_handlers[j].fast;
+                break;
+            }
+
+    m->cycle++;
+    while (!m->stopped) {
+        if (!service_devices(m))
+            return false;
+        uint16_t addr = c->fetch_addr;
+        bool nmi = c->nmi_pending || (c->nmi_low && !c->nmi_sample);
+        c->nmi_sample = c->nmi_low;
+        bool irq = c->irq_low && !(c->r.cc & I);
+        uint8_t op = bus_read8(m, addr);
+        const Instruction *insn = &c->instructions[op];
+        Slot slot = { .active = true, .size = 1, .bytes = { op } };
+        if (irq || nmi) {
+            insn = &hardware_interrupt[nmi];
+            slot.address = nmi ? 0xfffc : 0xfff8;
+            slot.size = 0;
+            c->nmi_pending = false;
+            c->r.pc = addr;
+        } else {
+            c->r.pc = addr + 1;
+            if (!insn->step)
+                return invalid_opcode(m, addr, op, insn);
+            if (op == 0x3f)
+                slot.address = 0xfffa;
+        }
+        slot.insn = insn;
+        slot.step = insn->step;
+        m->insn_cycle = m->cycle - 3;
+        if (trace) {
+            m->trace.insn_addr = addr;
+            m->trace.insn = c->r;
+            m->trace.insn_pending = true;
+        }
+        if (insn->next_fetch) {
+            steps[op](m, &slot);
+            m->cycle += insn->next_fetch / 2;
+            if (trace)
+                trace_instruction(m, &slot);
+        } else if (!run_special(m, slot, trace))
             return false;
     }
     return true;
@@ -2566,6 +2653,7 @@ int main(int argc, char **argv)
     Acia *a = &m.acia;
     m.pia_base = 65536;
     int memio = -1;
+    bool phase = false;
     bool local_echo = false;
     enum { AUTO, ACIA, PIA } console = AUTO;
     a->cpu_hz = 1000000;
@@ -2601,6 +2689,8 @@ int main(int argc, char **argv)
             console = ACIA;
         else if (!strcmp(argv[1], "--console=pia"))
             console = PIA;
+        else if (!strcmp(argv[1], "--phase"))
+            phase = true;
         else if (!strcmp(argv[1], "--memio"))
             memio = 1;
         else if (!strcmp(argv[1], "--no-memio"))
@@ -2615,7 +2705,7 @@ int main(int argc, char **argv)
         argc--;
     }
     if (argc < 2 || argv[1][0] == '-') {
-        fprintf(stderr, "usage: sim6800z [--cpu-clock=Hz] [--acia-base=addr] [--acia-clock=Hz] [--pia-base=addr] [--console=acia|pia] [--memio|--no-memio] [--local-echo] [--7bit] [--cpu=mc6800|mb8861] [--level=1|2|3|4] [--trace=insn|events|phases|none] ROM.bin|FILE.s19 [FILE.s19 ...]\n");
+        fprintf(stderr, "usage: sim6800z [--phase] [--cpu-clock=Hz] [--acia-base=addr] [--acia-clock=Hz] [--pia-base=addr] [--console=acia|pia] [--memio|--no-memio] [--local-echo] [--7bit] [--cpu=mc6800|mb8861] [--level=1|2|3|4] [--trace=insn|events|phases|none] ROM.bin|FILE.s19 [FILE.s19 ...]\n");
         return 1;
     }
     memcpy(instructions, model, sizeof instructions);
@@ -2682,8 +2772,11 @@ int main(int argc, char **argv)
     trace_phase(&m);
 
     request_fetch(&m.cpu, m.cpu.r.pc);
-    m.cpu.plan[((unsigned)m.cycle * 2 + 3) & (PHASE_PLAN_SIZE - 1)].fetch = true;
-    if (!run(&m, trace))
+    if (phase || m.trace.mode == TRACE_EVENTS || m.trace.mode == TRACE_PHASES) {
+        m.cpu.plan[((unsigned)m.cycle * 2 + 3) & (PHASE_PLAN_SIZE - 1)].fetch = true;
+        if (!run(&m, trace))
+            return m.status;
+    } else if (!run_fast(&m, trace))
         return m.status;
 
     if (m.status != 0) {
