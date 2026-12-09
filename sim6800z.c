@@ -2546,6 +2546,8 @@ int main(int argc, char **argv)
             console = ACIA;
         else if (!strcmp(argv[1], "--console=pia"))
             console = PIA;
+        else if (!strcmp(argv[1], "--7bit"))
+            console_mask = 0x7f;
         else if (!strcmp(argv[1], "--local-echo"))
             local_echo = true;
         else if (!trace_mode(argv[1], &m.trace.mode))
@@ -2554,7 +2556,7 @@ int main(int argc, char **argv)
         argc--;
     }
     if (argc != 2 || argv[1][0] == '-') {
-        fprintf(stderr, "usage: sim6800z [--cpu-clock=Hz] [--acia-base=addr] [--acia-clock=Hz] [--pia-base=addr] [--console=acia|pia] [--local-echo] [--cpu=mc6800|mb8861] [--level=1|2|3|4] [--trace=insn|events|phases|none] ROM.bin|ROM.s19\n");
+        fprintf(stderr, "usage: sim6800z [--cpu-clock=Hz] [--acia-base=addr] [--acia-clock=Hz] [--pia-base=addr] [--console=acia|pia] [--local-echo] [--7bit] [--cpu=mc6800|mb8861] [--level=1|2|3|4] [--trace=insn|events|phases|none] ROM.bin|ROM.s19\n");
         return 1;
     }
     memcpy(instructions, model, sizeof instructions);

@@ -21,7 +21,7 @@ static bool mikbug_sample(MikbugPia *board)
     if (t->samples == 9) {
         t->samples = 0;
         t->tx_sample = UINT64_MAX;
-        if (high && (putchar(t->tx) == EOF || fflush(stdout) == EOF))
+        if (high && (putchar(t->tx & console_mask) == EOF || fflush(stdout) == EOF))
             return false;
     } else {
         if (high)
@@ -62,6 +62,7 @@ static void mikbug_receive(MikbugTty *t, Pia *p, uint64_t now)
         return;
     ssize_t n = read(fd.fd, &t->rx, 1);
     if (n == 1) {
+        t->rx &= console_mask;
         t->rx_start = now;
         p->port[0].input = 0;
         t->poll_at = now + 11ULL * t->bit_cycles;

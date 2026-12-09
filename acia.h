@@ -14,6 +14,7 @@ typedef struct {
     uint64_t due, input_due, rx_due, tx_due, rx_rem, tx_rem;
 } Acia;
 
+static uint8_t console_mask = 0xff;
 static bool regular_input;
 static struct termios saved_tty;
 static volatile sig_atomic_t interrupted;
@@ -41,6 +42,8 @@ static bool open_tty(bool local_echo)
     if (local_echo)
         tty.c_lflag |= ECHO;
     tty.c_iflag &= ~(ICRNL | INLCR | IGNCR | IXON | IXOFF | ISTRIP);
+    if (console_mask == 0x7f)
+        tty.c_iflag |= ISTRIP;
     tty.c_cc[VMIN] = 1;
     tty.c_cc[VTIME] = 0;
     if (atexit(restore_tty) != 0)
@@ -146,7 +149,7 @@ static bool acia_service(Acia *a, uint64_t now)
     if (a->rx_due <= now) {
         a->rx_due = UINT64_MAX;
         if (!a->full && a->pos < a->end) {
-            a->rx = a->input[a->pos++];
+            a->rx = a->input[a->pos++] & console_mask;
             if (!(a->control & 0x10)) a->rx &= 0x7f;
             a->full = true;
             if (a->pos == a->end)
@@ -157,7 +160,7 @@ static bool acia_service(Acia *a, uint64_t now)
     }
     if (a->tx_due <= now) {
         a->tx_due = UINT64_MAX;
-        if (a->sending && a->console && (putchar(a->shift) == EOF || fflush(stdout) == EOF))
+        if (a->sending && a->console && (putchar(a->shift & console_mask) == EOF || fflush(stdout) == EOF))
             return false;
         a->sending = false;
         if (a->pending && (a->control & 0x60) != 0x60) {
