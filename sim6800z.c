@@ -713,7 +713,7 @@ static void ldx_imm(Machine *m, Slot *s, unsigned phase)
     }
 }
 
-static void psha(Machine *m, Slot *s, unsigned phase)
+static void push_acc(Machine *m, Slot *s, unsigned phase)
 {
     Registers *r = &m->cpu.r;
     switch (phase) {
@@ -721,10 +721,33 @@ static void psha(Machine *m, Slot *s, unsigned phase)
         (void)bus_read8(m, r->pc);
         break;
     case PHI2_END_AT(3):
-        bus_write8(m, r->sp, r->a);
+        bus_write8(m, r->sp, (s->bytes[0] & 1) ? r->b : r->a);
         r->sp--;
         break;
     case PHI2_END_AT(4):
+        request_fetch(&m->cpu, r->pc);
+        s->active = false;
+        break;
+    default:
+        assert(0);
+    }
+}
+
+static void pull_acc(Machine *m, Slot *s, unsigned phase)
+{
+    Registers *r = &m->cpu.r;
+    switch (phase) {
+    case PHI2_END_AT(2):
+        (void)bus_read8(m, r->pc);
+        break;
+    case PHI2_END_AT(3):
+        r->sp++;
+        break;
+    case PHI2_END_AT(4):
+        if (s->bytes[0] & 1)
+            r->b = bus_read8(m, r->sp);
+        else
+            r->a = bus_read8(m, r->sp);
         request_fetch(&m->cpu, r->pc);
         s->active = false;
         break;
@@ -974,11 +997,13 @@ static const Instruction mc6800_instructions[256] = {
     { "BGT",  2, OPERAND_RELATIVE, branch, branch_timing, PHI2_END_AT(5) },
     { "BLE",  2, OPERAND_RELATIVE, branch, branch_timing, PHI2_END_AT(5) },
     /* 30–3F */
-    {0}, {0}, {0}, {0},
+    {0}, {0},
+    { "PULA", 1, OPERAND_PLAIN, pull_acc, pull_acc_timing, PHI2_END_AT(5) },
+    { "PULB", 1, OPERAND_PLAIN, pull_acc, pull_acc_timing, PHI2_END_AT(5) },
     {0},
     {0},
-    { "PSHA", 1, OPERAND_PLAIN, psha, psha_timing, PHI2_END_AT(5) },
-    {0},
+    { "PSHA", 1, OPERAND_PLAIN, push_acc, push_acc_timing, PHI2_END_AT(5) },
+    { "PSHB", 1, OPERAND_PLAIN, push_acc, push_acc_timing, PHI2_END_AT(5) },
     {0},
     { "RTS",  1, OPERAND_PLAIN, rts, rts_timing, PHI2_END_AT(6) },
     {0},
@@ -1085,11 +1110,13 @@ static const Instruction mb8861_instructions[256] = {
     { "BGT",  2, OPERAND_RELATIVE, branch, branch_timing, PHI2_END_AT(5) },
     { "BLE",  2, OPERAND_RELATIVE, branch, branch_timing, PHI2_END_AT(5) },
     /* 30–3F */
-    {0}, {0}, {0}, {0},
+    {0}, {0},
+    { "PULA", 1, OPERAND_PLAIN, pull_acc, pull_acc_timing, PHI2_END_AT(5) },
+    { "PULB", 1, OPERAND_PLAIN, pull_acc, pull_acc_timing, PHI2_END_AT(5) },
     {0},
     {0},
-    { "PSHA", 1, OPERAND_PLAIN, psha, psha_timing, PHI2_END_AT(5) },
-    {0},
+    { "PSHA", 1, OPERAND_PLAIN, push_acc, push_acc_timing, PHI2_END_AT(5) },
+    { "PSHB", 1, OPERAND_PLAIN, push_acc, push_acc_timing, PHI2_END_AT(5) },
     {0},
     { "RTS",  1, OPERAND_PLAIN, rts, rts_timing, PHI2_END_AT(6) },
     {0},
