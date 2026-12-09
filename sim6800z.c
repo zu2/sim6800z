@@ -310,6 +310,64 @@ static void store_accumulator(Machine *m, Slot *s)
     bus_write8(m, s->address, s->alu.value);
 }
 
+enum {
+    U_NEG = 0, U_COM = 3, U_LSR = 4, U_ROR = 6, U_ASR = 7, U_ASL = 8,
+    U_ROL = 9, U_DEC = 10, U_INC = 12, U_TST = 13, U_CLR = 15
+};
+
+static void unary_alu(Slot *s, uint8_t value, uint8_t cc)
+{
+    unsigned op = s->bytes[0] & 0x0f;
+    uint8_t result = value;
+    uint8_t flags = 0;
+    s->cc_mask = N | Z | V | C;
+
+    switch (op) {
+    case U_NEG:
+        s->alu = sub8(0, value, 0);
+        return;
+    case U_COM:
+        result = (uint8_t)~value;
+        flags = C;
+        break;
+    case U_LSR:
+    case U_ROR:
+    case U_ASR:
+        result = value >> 1;
+        if (op == U_ROR && (cc & C))
+            result |= 0x80;
+        if (op == U_ASR)
+            result |= value & 0x80;
+        if (value & 1)
+            flags = C;
+        if (((result & 0x80) != 0) != ((flags & C) != 0))
+            flags |= V;
+        break;
+    case U_ASL:
+    case U_ROL:
+        s->alu = add8(value, value, op == U_ROL && (cc & C));
+        return;
+    case U_DEC:
+    case U_INC:
+        s->cc_mask = N | Z | V;
+        if (op == U_INC)
+            s->alu = add8(value, 1, 0);
+        else
+            s->alu = sub8(value, 1, 0);
+        return;
+    case U_TST:
+        break;
+    case U_CLR:
+        result = 0;
+        break;
+    default:
+        assert(0);
+        return;
+    }
+    s->alu.value = result;
+    s->alu.flags = nz(result) | flags;
+}
+
 /* Half-cycle offsets from the opcode fetch, at the end of cycle 1. */
 #define PHI1_AT(cycle) (2 * (cycle) - 3)
 #define PHI2_END_AT(cycle) (2 * (cycle) - 2)
@@ -428,6 +486,85 @@ static void inca(Machine *m, Slot *s, unsigned phase)
         break;
     case PHI1_AT(4):
         write_ccr(m, N | Z | V, s->alu.flags);
+        s->active = false;
+        break;
+    default:
+        assert(0);
+    }
+}
+
+static void unary_acc(Machine *m, Slot *s, unsigned phase)
+{
+    Registers *r = &m->cpu.r;
+    switch (phase) {
+    case PHI2_END_AT(2):
+        (void)bus_read8(m, r->pc);
+        unary_alu(s, (s->bytes[0] & 0x10) ? r->b : r->a, r->cc);
+        request_fetch(&m->cpu, r->pc);
+        break;
+    case PHI2_END_AT(3):
+        if ((s->bytes[0] & 0x0f) != U_TST) {
+            if (s->bytes[0] & 0x10)
+                r->b = s->alu.value;
+            else
+                r->a = s->alu.value;
+        }
+        break;
+    case PHI1_AT(4):
+        write_ccr(m, s->cc_mask, s->alu.flags);
+        s->active = false;
+        break;
+    default:
+        assert(0);
+    }
+}
+
+static void unary_idx(Machine *m, Slot *s, unsigned phase)
+{
+    Registers *r = &m->cpu.r;
+    switch (phase) {
+    case PHI2_END_AT(2):
+        s->address = (uint16_t)(r->ix + fetch_operand(m, s, r->pc));
+        r->pc++;
+        break;
+    case PHI2_END_AT(5):
+        unary_alu(s, bus_read8(m, s->address), r->cc);
+        break;
+    case PHI1_AT(7):
+        write_ccr(m, s->cc_mask, s->alu.flags);
+        break;
+    case PHI2_END_AT(7):
+        if ((s->bytes[0] & 0x0f) != U_TST)
+            bus_write8(m, s->address, s->alu.value);
+        request_fetch(&m->cpu, r->pc);
+        s->active = false;
+        break;
+    default:
+        assert(0);
+    }
+}
+
+static void unary_ext(Machine *m, Slot *s, unsigned phase)
+{
+    Registers *r = &m->cpu.r;
+    switch (phase) {
+    case PHI2_END_AT(2):
+        s->address = (uint16_t)fetch_operand(m, s, r->pc) << 8;
+        break;
+    case PHI2_END_AT(3):
+        s->address |= fetch_operand(m, s, (uint16_t)(r->pc + 1));
+        r->pc += 2;
+        break;
+    case PHI2_END_AT(4):
+        unary_alu(s, bus_read8(m, s->address), r->cc);
+        break;
+    case PHI1_AT(6):
+        write_ccr(m, s->cc_mask, s->alu.flags);
+        break;
+    case PHI2_END_AT(6):
+        if ((s->bytes[0] & 0x0f) != U_TST)
+            bus_write8(m, s->address, s->alu.value);
+        request_fetch(&m->cpu, r->pc);
         s->active = false;
         break;
     default:
@@ -792,6 +929,13 @@ struct Instruction {
     unsigned next_fetch;
 };
 
+#define UNARY_ACC(name) \
+    { #name, 1, OPERAND_PLAIN, unary_acc, unary_acc_timing, PHI2_END_AT(3) }
+#define UNARY_IDX(name) \
+    { #name, 2, OPERAND_INDEXED, unary_idx, unary_idx_timing, PHI2_END_AT(8) }
+#define UNARY_EXT(name) \
+    { #name, 3, OPERAND_PLAIN, unary_ext, unary_ext_timing, PHI2_END_AT(7) }
+
 #define ALU_IMM(name) \
     { #name, 2, OPERAND_IMMEDIATE, alu_imm, alu_imm_timing, PHI2_END_AT(3) }
 #define ALU_DIR(name) \
@@ -842,21 +986,26 @@ static const Instruction mc6800_instructions[256] = {
     {0}, {0}, {0},
     { "SWI",  1, OPERAND_PLAIN, swi, swi_timing, PHI2_END_AT(13) },
     /* 40–4F */
-    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
-    {0}, {0}, {0}, {0},
+    UNARY_ACC(NEGA), {0}, {0}, UNARY_ACC(COMA),
+    UNARY_ACC(LSRA), {0}, UNARY_ACC(RORA), UNARY_ACC(ASRA),
+    UNARY_ACC(ASLA), UNARY_ACC(ROLA), UNARY_ACC(DECA), {0},
     { "INCA", 1, OPERAND_PLAIN, inca, inca_timing, PHI2_END_AT(3) },
-    {0},
-    {0},
-    {0},
+    UNARY_ACC(TSTA), {0}, UNARY_ACC(CLRA),
     /* 50–5F */
-    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
-    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
+    UNARY_ACC(NEGB), {0}, {0}, UNARY_ACC(COMB),
+    UNARY_ACC(LSRB), {0}, UNARY_ACC(RORB), UNARY_ACC(ASRB),
+    UNARY_ACC(ASLB), UNARY_ACC(ROLB), UNARY_ACC(DECB), {0},
+    UNARY_ACC(INCB), UNARY_ACC(TSTB), {0}, UNARY_ACC(CLRB),
     /* 60–6F */
-    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
-    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
+    UNARY_IDX(NEG), {0}, {0}, UNARY_IDX(COM),
+    UNARY_IDX(LSR), {0}, UNARY_IDX(ROR), UNARY_IDX(ASR),
+    UNARY_IDX(ASL), UNARY_IDX(ROL), UNARY_IDX(DEC), {0},
+    UNARY_IDX(INC), UNARY_IDX(TST), {0}, UNARY_IDX(CLR),
     /* 70–7F */
-    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
-    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
+    UNARY_EXT(NEG), {0}, {0}, UNARY_EXT(COM),
+    UNARY_EXT(LSR), {0}, UNARY_EXT(ROR), UNARY_EXT(ASR),
+    UNARY_EXT(ASL), UNARY_EXT(ROL), UNARY_EXT(DEC), {0},
+    UNARY_EXT(INC), UNARY_EXT(TST), {0}, UNARY_EXT(CLR),
     /* 80–8F */
     ALU_IMM(SUBA), ALU_IMM(CMPA), ALU_IMM(SBCA), {0},
     ALU_IMM(ANDA), ALU_IMM(BITA), ALU_IMM(LDAA),
@@ -948,21 +1097,26 @@ static const Instruction mb8861_instructions[256] = {
     {0}, {0}, {0},
     { "SWI",  1, OPERAND_PLAIN, swi, swi_timing, PHI2_END_AT(13) },
     /* 40–4F */
-    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
-    {0}, {0}, {0}, {0},
+    UNARY_ACC(NEGA), {0}, {0}, UNARY_ACC(COMA),
+    UNARY_ACC(LSRA), {0}, UNARY_ACC(RORA), UNARY_ACC(ASRA),
+    UNARY_ACC(ASLA), UNARY_ACC(ROLA), UNARY_ACC(DECA), {0},
     { "INCA", 1, OPERAND_PLAIN, inca, inca_timing, PHI2_END_AT(3) },
-    {0},
-    {0},
-    {0},
+    UNARY_ACC(TSTA), {0}, UNARY_ACC(CLRA),
     /* 50–5F */
-    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
-    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
+    UNARY_ACC(NEGB), {0}, {0}, UNARY_ACC(COMB),
+    UNARY_ACC(LSRB), {0}, UNARY_ACC(RORB), UNARY_ACC(ASRB),
+    UNARY_ACC(ASLB), UNARY_ACC(ROLB), UNARY_ACC(DECB), {0},
+    UNARY_ACC(INCB), UNARY_ACC(TSTB), {0}, UNARY_ACC(CLRB),
     /* 60–6F */
-    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
-    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
+    UNARY_IDX(NEG), {0}, {0}, UNARY_IDX(COM),
+    UNARY_IDX(LSR), {0}, UNARY_IDX(ROR), UNARY_IDX(ASR),
+    UNARY_IDX(ASL), UNARY_IDX(ROL), UNARY_IDX(DEC), {0},
+    UNARY_IDX(INC), UNARY_IDX(TST), {0}, UNARY_IDX(CLR),
     /* 70–7F */
-    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
-    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
+    UNARY_EXT(NEG), {0}, {0}, UNARY_EXT(COM),
+    UNARY_EXT(LSR), {0}, UNARY_EXT(ROR), UNARY_EXT(ASR),
+    UNARY_EXT(ASL), UNARY_EXT(ROL), UNARY_EXT(DEC), {0},
+    UNARY_EXT(INC), UNARY_EXT(TST), {0}, UNARY_EXT(CLR),
     /* 80–8F */
     ALU_IMM(SUBA), ALU_IMM(CMPA), ALU_IMM(SBCA), {0},
     ALU_IMM(ANDA), ALU_IMM(BITA), ALU_IMM(LDAA),
