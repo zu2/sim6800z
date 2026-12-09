@@ -1,0 +1,11 @@
+PC    BYTES        INSTRUCTION  A  B  IX   SP   CCR
+FF00  CE 12 F0     LDX #$12F0   00 00 0000 0000 | IZ   |
+FF03  86 81        LDAA #$81    00 00 12F0 0000 | I    |
+FF05  C6 23        LDAB #$23    81 00 12F0 0000 | I N  |
+FF07  96 F0        LDAA $F0     81 23 12F0 0000 | I    |
+FF09  D6 F1        LDAB $F1     55 23 12F0 0000 | I    |
+FF0B  A6 21        LDAA $21,X   55 00 12F0 0000 | IZ   |
+FF0D  E6 20        LDAB $20,X   7F 00 12F0 0000 | I    |
+FF0F  B6 00 F1     LDAA $00F1   7F 80 12F0 0000 | I N  |
+FF12  F6 13 11     LDAB $1311   00 80 12F0 0000 | IZ   |
+FF15  B7 FE FF     STAA $FEFF   00 7F 12F0 0000 | I    |

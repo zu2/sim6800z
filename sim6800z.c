@@ -232,6 +232,14 @@ static bool branch_taken(uint8_t opcode, uint8_t cc)
     }
 }
 
+static void load_accumulator(Registers *r, const Slot *s)
+{
+    if (s->bytes[0] & 0x40)
+        r->b = s->alu.value;
+    else
+        r->a = s->alu.value;
+}
+
 /* Half-cycle offsets from the opcode fetch, at the end of cycle 1. */
 #define PHI1_AT(cycle) (2 * (cycle) - 3)
 #define PHI2_END_AT(cycle) (2 * (cycle) - 2)
@@ -241,7 +249,7 @@ static bool branch_taken(uint8_t opcode, uint8_t cc)
 
 BEGIN_INSTRUCTIONS
 
-static void ldaa_imm(Machine *m, Slot *s, unsigned phase)
+static void ld_imm(Machine *m, Slot *s, unsigned phase)
 {
     Registers *r = &m->cpu.r;
     switch (phase) {
@@ -250,7 +258,7 @@ static void ldaa_imm(Machine *m, Slot *s, unsigned phase)
         request_fetch(&m->cpu, (uint16_t)(r->pc + 1));
         break;
     case PHI2_END_AT(3):
-        r->a = s->alu.value;
+        load_accumulator(r, s);
         break;
     case PHI1_AT(4):
         write_ccr(m, N | Z | V, nz(s->alu.value));
@@ -261,7 +269,31 @@ static void ldaa_imm(Machine *m, Slot *s, unsigned phase)
     }
 }
 
-static void ldaa_idx(Machine *m, Slot *s, unsigned phase)
+static void ld_dir(Machine *m, Slot *s, unsigned phase)
+{
+    Registers *r = &m->cpu.r;
+    switch (phase) {
+    case PHI2_END_AT(2):
+        s->address = fetch_operand(m, s, r->pc);
+        r->pc++;
+        break;
+    case PHI2_END_AT(3):
+        s->alu.value = bus_read8(m, s->address);
+        request_fetch(&m->cpu, r->pc);
+        break;
+    case PHI2_END_AT(4):
+        load_accumulator(r, s);
+        break;
+    case PHI1_AT(5):
+        write_ccr(m, N | Z | V, nz(s->alu.value));
+        s->active = false;
+        break;
+    default:
+        assert(0);
+    }
+}
+
+static void ld_idx(Machine *m, Slot *s, unsigned phase)
 {
     Registers *r = &m->cpu.r;
     switch (phase) {
@@ -274,9 +306,36 @@ static void ldaa_idx(Machine *m, Slot *s, unsigned phase)
         request_fetch(&m->cpu, r->pc);
         break;
     case PHI2_END_AT(6):
-        r->a = s->alu.value;
+        load_accumulator(r, s);
         break;
     case PHI1_AT(7):
+        write_ccr(m, N | Z | V, nz(s->alu.value));
+        s->active = false;
+        break;
+    default:
+        assert(0);
+    }
+}
+
+static void ld_ext(Machine *m, Slot *s, unsigned phase)
+{
+    Registers *r = &m->cpu.r;
+    switch (phase) {
+    case PHI2_END_AT(2):
+        s->address = (uint16_t)fetch_operand(m, s, r->pc) << 8;
+        break;
+    case PHI2_END_AT(3):
+        s->address |= fetch_operand(m, s, (uint16_t)(r->pc + 1));
+        r->pc += 2;
+        break;
+    case PHI2_END_AT(4):
+        s->alu.value = bus_read8(m, s->address);
+        request_fetch(&m->cpu, r->pc);
+        break;
+    case PHI2_END_AT(5):
+        load_accumulator(r, s);
+        break;
+    case PHI1_AT(6):
         write_ccr(m, N | Z | V, nz(s->alu.value));
         s->active = false;
         break;
@@ -676,7 +735,7 @@ static const Instruction mc6800_instructions[256] = {
     {0}, {0}, {0}, {0},
     {0},
     {0},
-    { "LDAA", 2, OPERAND_IMMEDIATE, ldaa_imm, ldaa_imm_timing, PHI2_END_AT(3) },
+    { "LDAA", 2, OPERAND_IMMEDIATE, ld_imm, ld_imm_timing, PHI2_END_AT(3) },
     {0},
     {0},
     {0},
@@ -687,35 +746,45 @@ static const Instruction mc6800_instructions[256] = {
     { "LDS",  3, OPERAND_IMMEDIATE, lds_imm, lds_imm_timing, PHI2_END_AT(4) },
     {0},
     /* 90–9F */
-    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
+    {0}, {0}, {0}, {0}, {0}, {0},
+    { "LDAA", 2, OPERAND_PLAIN, ld_dir, ld_dir_timing, PHI2_END_AT(4) },
+    {0},
     {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
     /* A0–AF */
     {0}, {0}, {0}, {0}, {0}, {0},
-    { "LDAA", 2, OPERAND_INDEXED, ldaa_idx, ldaa_idx_timing, PHI2_END_AT(6) },
+    { "LDAA", 2, OPERAND_INDEXED, ld_idx, ld_idx_timing, PHI2_END_AT(6) },
     {0},
     {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
     /* B0–BF */
     {0}, {0}, {0}, {0},
     {0},
     {0},
-    {0},
+    { "LDAA", 3, OPERAND_PLAIN, ld_ext, ld_ext_timing, PHI2_END_AT(5) },
     { "STAA", 3, OPERAND_PLAIN, staa_ext, staa_ext_timing, PHI2_END_AT(6) },
     {0}, {0}, {0}, {0}, {0},
     { "JSR",  3, OPERAND_PLAIN, jsr_ext, jsr_ext_timing, PHI2_END_AT(10) },
     {0}, {0},
     /* C0–CF */
-    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
+    {0}, {0}, {0}, {0}, {0}, {0},
+    { "LDAB", 2, OPERAND_IMMEDIATE, ld_imm, ld_imm_timing, PHI2_END_AT(3) },
+    {0},
     {0}, {0}, {0}, {0}, {0}, {0},
     { "LDX",  3, OPERAND_IMMEDIATE, ldx_imm, ldx_imm_timing, PHI2_END_AT(4) },
     {0},
     /* D0–DF */
-    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
+    {0}, {0}, {0}, {0}, {0}, {0},
+    { "LDAB", 2, OPERAND_PLAIN, ld_dir, ld_dir_timing, PHI2_END_AT(4) },
+    {0},
     {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
     /* E0–EF */
-    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
+    {0}, {0}, {0}, {0}, {0}, {0},
+    { "LDAB", 2, OPERAND_INDEXED, ld_idx, ld_idx_timing, PHI2_END_AT(6) },
+    {0},
     {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
     /* F0–FF */
-    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
+    {0}, {0}, {0}, {0}, {0}, {0},
+    { "LDAB", 3, OPERAND_PLAIN, ld_ext, ld_ext_timing, PHI2_END_AT(5) },
+    {0},
     {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
 };
 
@@ -779,7 +848,7 @@ static const Instruction mb8861_instructions[256] = {
     {0}, {0}, {0}, {0},
     {0},
     {0},
-    { "LDAA", 2, OPERAND_IMMEDIATE, ldaa_imm, ldaa_imm_timing, PHI2_END_AT(3) },
+    { "LDAA", 2, OPERAND_IMMEDIATE, ld_imm, ld_imm_timing, PHI2_END_AT(3) },
     {0},
     {0},
     {0},
@@ -790,35 +859,45 @@ static const Instruction mb8861_instructions[256] = {
     { "LDS",  3, OPERAND_IMMEDIATE, lds_imm, lds_imm_timing, PHI2_END_AT(4) },
     {0},
     /* 90–9F */
-    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
+    {0}, {0}, {0}, {0}, {0}, {0},
+    { "LDAA", 2, OPERAND_PLAIN, ld_dir, ld_dir_timing, PHI2_END_AT(4) },
+    {0},
     {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
     /* A0–AF */
     {0}, {0}, {0}, {0}, {0}, {0},
-    { "LDAA", 2, OPERAND_INDEXED, ldaa_idx, ldaa_idx_timing, PHI2_END_AT(6) },
+    { "LDAA", 2, OPERAND_INDEXED, ld_idx, ld_idx_timing, PHI2_END_AT(6) },
     {0},
     {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
     /* B0–BF */
     {0}, {0}, {0}, {0},
     {0},
     {0},
-    {0},
+    { "LDAA", 3, OPERAND_PLAIN, ld_ext, ld_ext_timing, PHI2_END_AT(5) },
     { "STAA", 3, OPERAND_PLAIN, staa_ext, staa_ext_timing, PHI2_END_AT(6) },
     {0}, {0}, {0}, {0}, {0},
     { "JSR",  3, OPERAND_PLAIN, jsr_ext, jsr_ext_timing, PHI2_END_AT(10) },
     {0}, {0},
     /* C0–CF */
-    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
+    {0}, {0}, {0}, {0}, {0}, {0},
+    { "LDAB", 2, OPERAND_IMMEDIATE, ld_imm, ld_imm_timing, PHI2_END_AT(3) },
+    {0},
     {0}, {0}, {0}, {0}, {0}, {0},
     { "LDX",  3, OPERAND_IMMEDIATE, ldx_imm, ldx_imm_timing, PHI2_END_AT(4) },
     {0},
     /* D0–DF */
-    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
+    {0}, {0}, {0}, {0}, {0}, {0},
+    { "LDAB", 2, OPERAND_PLAIN, ld_dir, ld_dir_timing, PHI2_END_AT(4) },
+    {0},
     {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
     /* E0–EF */
-    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
+    {0}, {0}, {0}, {0}, {0}, {0},
+    { "LDAB", 2, OPERAND_INDEXED, ld_idx, ld_idx_timing, PHI2_END_AT(6) },
+    {0},
     {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
     /* F0–FF */
-    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
+    {0}, {0}, {0}, {0}, {0}, {0},
+    { "LDAB", 3, OPERAND_PLAIN, ld_ext, ld_ext_timing, PHI2_END_AT(5) },
+    {0},
     {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
 };
 
