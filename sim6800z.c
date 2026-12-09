@@ -2428,7 +2428,7 @@ static bool run_special(Machine *m, Slot slot, bool trace)
     return true;
 }
 
-static bool run_fast(Machine *m, bool trace)
+static inline bool run_fast(Machine *m, bool trace, bool devices)
 {
     Cpu *c = &m->cpu;
     void (*steps[256])(Machine *, Slot *) = {0};
@@ -2441,8 +2441,13 @@ static bool run_fast(Machine *m, bool trace)
 
     m->cycle++;
     while (!m->stopped) {
-        if (!service_devices(m))
+        if (devices) {
+            if (!service_devices(m))
+                return false;
+        } else if (interrupted) {
+            m->status = 128 + interrupted;
             return false;
+        }
         uint16_t addr = c->fetch_addr;
         bool nmi = c->nmi_pending || (c->nmi_low && !c->nmi_sample);
         c->nmi_sample = c->nmi_low;
@@ -2792,7 +2797,10 @@ int main(int argc, char **argv)
         m.cpu.plan[((unsigned)m.cycle * 2 + 3) & (PHASE_PLAN_SIZE - 1)].fetch = true;
         if (!run(&m, trace))
             return m.status;
-    } else if (!run_fast(&m, trace))
+    } else if (a->enabled || have_pia) {
+        if (!run_fast(&m, trace, true))
+            return m.status;
+    } else if (!run_fast(&m, trace, false))
         return m.status;
 
     if (m.status != 0) {
