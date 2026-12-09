@@ -28,19 +28,27 @@ typedef struct Instruction Instruction;
 
 typedef struct {
     const Instruction *insn;
-    uint8_t cycle;       /* cycle == 0: empty */
+    bool active;
     uint16_t address;
     uint8_t bytes[4], size;
     AluOut alu;
 } Slot;
 
+enum { PHASE_PLAN_SIZE = 32 };
+
 typedef struct {
+    uint8_t jobs[2];
+    bool fetch;
+    bool trace_start;
+} PhasePlan;
+
+typedef struct {
+    PhasePlan plan[PHASE_PLAN_SIZE];
     const Instruction *instructions;
     Slot slots[2];
     unsigned current;
     Registers r;
     uint16_t fetch_addr;
-    bool fetch_next;
 } Cpu;
 
 typedef struct {
@@ -156,7 +164,6 @@ static uint8_t fetch_operand(Machine *m, Slot *s, uint16_t addr)
 static void request_fetch(Cpu *c, uint16_t addr)
 {
     c->fetch_addr = addr;
-    c->fetch_next = true;
 }
 
 static void write_ccr(Machine *m, uint8_t mask, uint8_t flags)
@@ -188,126 +195,6 @@ static AluOut add8(uint8_t a, uint8_t b)
     return out;
 }
 
-static void ldaa_imm(Machine *m, Slot *s, Phase phase)
-{
-    if (phase == PHI1) {
-        if (s->cycle == 4) {
-            write_ccr(m, N | Z | V, nz(s->alu.value));
-            s->cycle = 0;
-        }
-    } else if (s->cycle == 2) {
-        s->alu.value = fetch_operand(m, s, m->cpu.r.pc);
-        request_fetch(&m->cpu, (uint16_t)(m->cpu.r.pc + 1));
-    } else if (s->cycle == 3) {
-        m->cpu.r.a = s->alu.value;
-    }
-}
-
-static void adda_imm(Machine *m, Slot *s, Phase phase)
-{
-    if (phase == PHI1) {
-        if (s->cycle == 4) {
-            write_ccr(m, H | N | Z | V | C, s->alu.flags);
-            s->cycle = 0;
-        }
-    } else if (s->cycle == 2) {
-        s->alu = add8(m->cpu.r.a, fetch_operand(m, s, m->cpu.r.pc));
-        request_fetch(&m->cpu, (uint16_t)(m->cpu.r.pc + 1));
-    } else if (s->cycle == 3) {
-        m->cpu.r.a = s->alu.value;
-    }
-}
-
-static void inca(Machine *m, Slot *s, Phase phase)
-{
-    if (phase == PHI1) {
-        if (s->cycle == 4) {
-            write_ccr(m, N | Z | V, s->alu.flags);
-            s->cycle = 0;
-        }
-    } else if (s->cycle == 2) {
-        (void)bus_read8(m, m->cpu.r.pc);
-        s->alu = add8(m->cpu.r.a, 1);
-        request_fetch(&m->cpu, m->cpu.r.pc);
-    } else if (s->cycle == 3) {
-        m->cpu.r.a = s->alu.value;
-    }
-}
-
-static void staa_ext(Machine *m, Slot *s, Phase phase)
-{
-    if (phase == PHI1) {
-        if (s->cycle == 6) {
-            write_ccr(m, N | Z | V, nz(m->cpu.r.a));
-            s->cycle = 0;
-        }
-        return;
-    }
-
-    switch (s->cycle) {
-    case 2:
-        s->address = (uint16_t)fetch_operand(m, s, m->cpu.r.pc) << 8;
-        break;
-    case 3:
-        s->address |= fetch_operand(m, s, (uint16_t)(m->cpu.r.pc + 1));
-        m->cpu.r.pc += 2;
-        break;
-    case 4:
-        break;
-    case 5:
-        bus_write8(m, s->address, m->cpu.r.a);
-        request_fetch(&m->cpu, m->cpu.r.pc);
-        break;
-    }
-}
-
-static void lds_imm(Machine *m, Slot *s, Phase phase)
-{
-    Registers *r = &m->cpu.r;
-    if (phase == PHI1) {
-        if (s->cycle == 4) {
-            write_ccr(m, N | Z | V, nz((uint8_t)(r->sp >> 8)));
-        } else if (s->cycle == 5) {
-            if ((uint8_t)r->sp != 0)
-                write_ccr(m, Z, 0);
-            s->cycle = 0;
-        }
-        return;
-    }
-
-    switch (s->cycle) {
-    case 2:
-        r->sp = (r->sp & 0x00ff) | ((uint16_t)fetch_operand(m, s, r->pc) << 8);
-        break;
-    case 3:
-        r->sp = (r->sp & 0xff00) |
-                fetch_operand(m, s, (uint16_t)(r->pc + 1));
-        request_fetch(&m->cpu, (uint16_t)(r->pc + 2));
-        break;
-    }
-}
-
-static void psha(Machine *m, Slot *s, Phase phase)
-{
-    if (phase != PHI2_END)
-        return;
-
-    Registers *r = &m->cpu.r;
-    switch (s->cycle) {
-    case 2:
-        (void)bus_read8(m, r->pc);
-        break;
-    case 3:
-        bus_write8(m, r->sp, r->a);
-        r->sp--;
-        break;
-    case 4:
-        request_fetch(&m->cpu, r->pc);
-        s->cycle = 0;
-        break;
-    }
-}
-
 static uint16_t branch_target(uint16_t next_pc, uint8_t displacement)
 {
     int offset = displacement;
@@ -316,185 +203,329 @@ static uint16_t branch_target(uint16_t next_pc, uint8_t displacement)
     return (uint16_t)(next_pc + offset);
 }
 
-static void bne(Machine *m, Slot *s, Phase phase)
-{
-    if (phase != PHI2_END)
-        return;
+/* Half-cycle offsets from the opcode fetch, at the end of cycle 1. */
+#define PHI1_AT(cycle) (2 * (cycle) - 3)
+#define PHI2_END_AT(cycle) (2 * (cycle) - 2)
 
+#define BEGIN_INSTRUCTIONS
+#define END_INSTRUCTIONS
+
+BEGIN_INSTRUCTIONS
+
+static void ldaa_imm(Machine *m, Slot *s, unsigned phase)
+{
     Registers *r = &m->cpu.r;
-    if (s->cycle == 2) {
+    switch (phase) {
+    case PHI2_END_AT(2):
+        s->alu.value = fetch_operand(m, s, r->pc);
+        request_fetch(&m->cpu, (uint16_t)(r->pc + 1));
+        break;
+    case PHI2_END_AT(3):
+        r->a = s->alu.value;
+        break;
+    case PHI1_AT(4):
+        write_ccr(m, N | Z | V, nz(s->alu.value));
+        s->active = false;
+        break;
+    default:
+        assert(0);
+    }
+}
+
+static void adda_imm(Machine *m, Slot *s, unsigned phase)
+{
+    Registers *r = &m->cpu.r;
+    switch (phase) {
+    case PHI2_END_AT(2):
+        s->alu = add8(r->a, fetch_operand(m, s, r->pc));
+        request_fetch(&m->cpu, (uint16_t)(r->pc + 1));
+        break;
+    case PHI2_END_AT(3):
+        r->a = s->alu.value;
+        break;
+    case PHI1_AT(4):
+        write_ccr(m, H | N | Z | V | C, s->alu.flags);
+        s->active = false;
+        break;
+    default:
+        assert(0);
+    }
+}
+
+static void inca(Machine *m, Slot *s, unsigned phase)
+{
+    Registers *r = &m->cpu.r;
+    switch (phase) {
+    case PHI2_END_AT(2):
+        (void)bus_read8(m, r->pc);
+        s->alu = add8(r->a, 1);
+        request_fetch(&m->cpu, r->pc);
+        break;
+    case PHI2_END_AT(3):
+        r->a = s->alu.value;
+        break;
+    case PHI1_AT(4):
+        write_ccr(m, N | Z | V, s->alu.flags);
+        s->active = false;
+        break;
+    default:
+        assert(0);
+    }
+}
+
+static void staa_ext(Machine *m, Slot *s, unsigned phase)
+{
+    Registers *r = &m->cpu.r;
+    switch (phase) {
+    case PHI2_END_AT(2):
+        s->address = (uint16_t)fetch_operand(m, s, r->pc) << 8;
+        break;
+    case PHI2_END_AT(3):
+        s->address |= fetch_operand(m, s, (uint16_t)(r->pc + 1));
+        r->pc += 2;
+        break;
+    case PHI2_END_AT(5):
+        bus_write8(m, s->address, r->a);
+        request_fetch(&m->cpu, r->pc);
+        break;
+    case PHI1_AT(6):
+        write_ccr(m, N | Z | V, nz(r->a));
+        s->active = false;
+        break;
+    default:
+        assert(0);
+    }
+}
+
+static void lds_imm(Machine *m, Slot *s, unsigned phase)
+{
+    Registers *r = &m->cpu.r;
+    switch (phase) {
+    case PHI2_END_AT(2):
+        r->sp = (r->sp & 0x00ff) | ((uint16_t)fetch_operand(m, s, r->pc) << 8);
+        break;
+    case PHI2_END_AT(3):
+        r->sp = (r->sp & 0xff00) |
+                fetch_operand(m, s, (uint16_t)(r->pc + 1));
+        request_fetch(&m->cpu, (uint16_t)(r->pc + 2));
+        break;
+    case PHI1_AT(4):
+        write_ccr(m, N | Z | V, nz((uint8_t)(r->sp >> 8)));
+        break;
+    case PHI1_AT(5):
+        if ((uint8_t)r->sp != 0)
+            write_ccr(m, Z, 0);
+        s->active = false;
+        break;
+    default:
+        assert(0);
+    }
+}
+
+static void psha(Machine *m, Slot *s, unsigned phase)
+{
+    Registers *r = &m->cpu.r;
+    switch (phase) {
+    case PHI2_END_AT(2):
+        (void)bus_read8(m, r->pc);
+        break;
+    case PHI2_END_AT(3):
+        bus_write8(m, r->sp, r->a);
+        r->sp--;
+        break;
+    case PHI2_END_AT(4):
+        request_fetch(&m->cpu, r->pc);
+        s->active = false;
+        break;
+    default:
+        assert(0);
+    }
+}
+
+static void bne(Machine *m, Slot *s, unsigned phase)
+{
+    Registers *r = &m->cpu.r;
+    switch (phase) {
+    case PHI2_END_AT(2):
         fetch_operand(m, s, r->pc);
         r->pc++;
-    } else if (s->cycle == 4) {
+        break;
+    case PHI2_END_AT(4): {
         uint16_t target = r->pc;
         if (!(r->cc & Z))
             target = branch_target(target, s->bytes[1]);
         request_fetch(&m->cpu, target);
-        s->cycle = 0;
+        s->active = false;
+        break;
+    }
+    default:
+        assert(0);
     }
 }
 
-static void jsr_ext(Machine *m, Slot *s, Phase phase)
+static void jsr_ext(Machine *m, Slot *s, unsigned phase)
 {
-    if (phase != PHI2_END)
-        return;
-
     Registers *r = &m->cpu.r;
-    switch (s->cycle) {
-    case 2:
+    switch (phase) {
+    case PHI2_END_AT(2):
         s->address = (uint16_t)fetch_operand(m, s, r->pc) << 8;
         break;
-    case 3:
+    case PHI2_END_AT(3):
         s->address |= fetch_operand(m, s, (uint16_t)(r->pc + 1));
         r->pc += 2;
         break;
-    case 4:
+    case PHI2_END_AT(4):
         (void)bus_read8(m, s->address);
         break;
-    case 5:
+    case PHI2_END_AT(5):
         bus_write8(m, r->sp, (uint8_t)r->pc);
         r->sp--;
         break;
-    case 6:
+    case PHI2_END_AT(6):
         bus_write8(m, r->sp, (uint8_t)(r->pc >> 8));
         r->sp--;
         break;
-    case 9:
+    case PHI2_END_AT(9):
         /* JSR reads the low byte of the target again after stacking PC. */
         s->address &= 0xff00;
         s->address |= bus_read8(m, (uint16_t)(r->pc - 1));
         request_fetch(&m->cpu, s->address);
-        s->cycle = 0;
+        s->active = false;
         break;
+    default:
+        assert(0);
     }
 }
 
-static void rts(Machine *m, Slot *s, Phase phase)
+static void rts(Machine *m, Slot *s, unsigned phase)
 {
-    if (phase != PHI2_END)
-        return;
-
     Registers *r = &m->cpu.r;
-    switch (s->cycle) {
-    case 2:
+    switch (phase) {
+    case PHI2_END_AT(2):
         (void)bus_read8(m, r->pc);
         break;
-    case 3:
+    case PHI2_END_AT(3):
         r->sp++;
         break;
-    case 4:
+    case PHI2_END_AT(4):
         s->address = (uint16_t)bus_read8(m, r->sp) << 8;
         r->sp++;
         break;
-    case 5:
+    case PHI2_END_AT(5):
         s->address |= bus_read8(m, r->sp);
         request_fetch(&m->cpu, s->address);
-        s->cycle = 0;
+        s->active = false;
         break;
+    default:
+        assert(0);
     }
 }
 
-static void rti(Machine *m, Slot *s, Phase phase)
+static void rti(Machine *m, Slot *s, unsigned phase)
 {
     Registers *r = &m->cpu.r;
-    if (phase == PHI1) {
-        if (s->cycle == 5)
-            r->cc = s->alu.value & 0x3f;
-        return;
-    }
-
-    /* SP holds the CCR address until the high byte of PC is read. */
-    switch (s->cycle) {
-    case 2:
+    switch (phase) {
+    case PHI2_END_AT(2):
         (void)bus_read8(m, r->pc);
         break;
-    case 3:
+    case PHI2_END_AT(3):
         r->sp++;
         break;
-    case 4:
+    case PHI2_END_AT(4):
         s->alu.value = bus_read8(m, r->sp);
         break;
-    case 5:
+    case PHI1_AT(5):
+        r->cc = s->alu.value & 0x3f;
+        break;
+    case PHI2_END_AT(5):
         r->b = bus_read8(m, (uint16_t)(r->sp + 1));
         break;
-    case 6:
+    case PHI2_END_AT(6):
         r->a = bus_read8(m, (uint16_t)(r->sp + 2));
         break;
-    case 7:
+    case PHI2_END_AT(7):
         r->ix = (r->ix & 0x00ff) |
                 ((uint16_t)bus_read8(m, (uint16_t)(r->sp + 3)) << 8);
         break;
-    case 8:
+    case PHI2_END_AT(8):
         r->ix = (r->ix & 0xff00) | bus_read8(m, (uint16_t)(r->sp + 4));
         break;
-    case 9:
+    case PHI2_END_AT(9):
         s->address = (uint16_t)bus_read8(m, (uint16_t)(r->sp + 5)) << 8;
         r->sp += 6;
         break;
-    case 10:
+    case PHI2_END_AT(10):
         s->address |= bus_read8(m, r->sp);
         request_fetch(&m->cpu, s->address);
-        s->cycle = 0;
+        s->active = false;
         break;
+    default:
+        assert(0);
     }
 }
 
-static void swi(Machine *m, Slot *s, Phase phase)
+static void swi(Machine *m, Slot *s, unsigned phase)
 {
     Registers *r = &m->cpu.r;
-    if (phase == PHI1) {
-        if (s->cycle == 11)
-            write_ccr(m, I, I);
-        return;
-    }
-
-    /* SP holds the address of the second byte until CCR is stacked. */
-    switch (s->cycle) {
-    case 2:
+    switch (phase) {
+    case PHI2_END_AT(2):
         (void)bus_read8(m, r->pc);
         break;
-    case 3:
+    case PHI2_END_AT(3):
         bus_write8(m, r->sp, (uint8_t)r->pc);
         r->sp--;
         break;
-    case 4:
+    case PHI2_END_AT(4):
         bus_write8(m, r->sp, (uint8_t)(r->pc >> 8));
         break;
-    case 5:
+    case PHI2_END_AT(5):
         bus_write8(m, (uint16_t)(r->sp - 1), (uint8_t)r->ix);
         break;
-    case 6:
+    case PHI2_END_AT(6):
         bus_write8(m, (uint16_t)(r->sp - 2), (uint8_t)(r->ix >> 8));
         break;
-    case 7:
+    case PHI2_END_AT(7):
         bus_write8(m, (uint16_t)(r->sp - 3), r->a);
         break;
-    case 8:
+    case PHI2_END_AT(8):
         bus_write8(m, (uint16_t)(r->sp - 4), r->b);
         break;
-    case 9:
+    case PHI2_END_AT(9):
         bus_write8(m, (uint16_t)(r->sp - 5), (uint8_t)(0xc0 | r->cc));
         r->sp -= 6;
         break;
-    case 11:
+    case PHI1_AT(11):
+        write_ccr(m, I, I);
+        break;
+    case PHI2_END_AT(11):
         s->address = (uint16_t)bus_read8(m, 0xfffa) << 8;
         break;
-    case 12:
+    case PHI2_END_AT(12):
         s->address |= bus_read8(m, 0xfffb);
         request_fetch(&m->cpu, s->address);
-        s->cycle = 0;
+        s->active = false;
         break;
+    default:
+        assert(0);
     }
 }
 
-static void nop(Machine *m, Slot *s, Phase phase)
+static void nop(Machine *m, Slot *s, unsigned phase)
 {
-    if (phase == PHI2_END) {
-        (void)bus_read8(m, m->cpu.r.pc);
-        request_fetch(&m->cpu, m->cpu.r.pc);
-        s->cycle = 0;
+    Registers *r = &m->cpu.r;
+    switch (phase) {
+    case PHI2_END_AT(2):
+        (void)bus_read8(m, r->pc);
+        request_fetch(&m->cpu, r->pc);
+        s->active = false;
+        break;
+    default:
+        assert(0);
     }
 }
+
+END_INSTRUCTIONS
+#include "instruction-timing.inc"
 
 typedef enum { OPERAND_PLAIN, OPERAND_IMMEDIATE, OPERAND_RELATIVE } Operand;
 
@@ -502,13 +533,15 @@ struct Instruction {
     const char *name;
     unsigned size;
     Operand operand;
-    void (*step)(Machine *, Slot *, Phase);
+    void (*step)(Machine *, Slot *, unsigned);
+    const uint8_t *timing;
+    unsigned next_fetch;
 };
 
 static const Instruction mc6800_instructions[256] = {
     /* 00–0F */
     {0},
-    { "NOP",  1, OPERAND_PLAIN, nop },
+    { "NOP",  1, OPERAND_PLAIN, nop, nop_timing, PHI2_END_AT(3) },
     {0},
     {0},
     {0}, {0}, {0}, {0},
@@ -520,25 +553,25 @@ static const Instruction mc6800_instructions[256] = {
     {0}, {0}, {0}, {0},
     {0},
     {0},
-    { "BNE",  2, OPERAND_RELATIVE, bne },
+    { "BNE",  2, OPERAND_RELATIVE, bne, bne_timing, PHI2_END_AT(5) },
     {0},
     {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
     /* 30–3F */
     {0}, {0}, {0}, {0},
     {0},
     {0},
-    { "PSHA", 1, OPERAND_PLAIN, psha },
+    { "PSHA", 1, OPERAND_PLAIN, psha, psha_timing, PHI2_END_AT(5) },
     {0},
     {0},
-    { "RTS",  1, OPERAND_PLAIN, rts },
+    { "RTS",  1, OPERAND_PLAIN, rts, rts_timing, PHI2_END_AT(6) },
     {0},
-    { "RTI",  1, OPERAND_PLAIN, rti },
+    { "RTI",  1, OPERAND_PLAIN, rti, rti_timing, PHI2_END_AT(11) },
     {0}, {0}, {0},
-    { "SWI",  1, OPERAND_PLAIN, swi },
+    { "SWI",  1, OPERAND_PLAIN, swi, swi_timing, PHI2_END_AT(13) },
     /* 40–4F */
     {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
     {0}, {0}, {0}, {0},
-    { "INCA", 1, OPERAND_PLAIN, inca },
+    { "INCA", 1, OPERAND_PLAIN, inca, inca_timing, PHI2_END_AT(3) },
     {0},
     {0},
     {0},
@@ -555,15 +588,15 @@ static const Instruction mc6800_instructions[256] = {
     {0}, {0}, {0}, {0},
     {0},
     {0},
-    { "LDAA", 2, OPERAND_IMMEDIATE, ldaa_imm },
+    { "LDAA", 2, OPERAND_IMMEDIATE, ldaa_imm, ldaa_imm_timing, PHI2_END_AT(3) },
     {0},
     {0},
     {0},
     {0},
-    { "ADDA", 2, OPERAND_IMMEDIATE, adda_imm },
+    { "ADDA", 2, OPERAND_IMMEDIATE, adda_imm, adda_imm_timing, PHI2_END_AT(3) },
     {0},
     {0},
-    { "LDS",  3, OPERAND_IMMEDIATE, lds_imm },
+    { "LDS",  3, OPERAND_IMMEDIATE, lds_imm, lds_imm_timing, PHI2_END_AT(4) },
     {0},
     /* 90–9F */
     {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
@@ -576,9 +609,9 @@ static const Instruction mc6800_instructions[256] = {
     {0},
     {0},
     {0},
-    { "STAA", 3, OPERAND_PLAIN, staa_ext },
+    { "STAA", 3, OPERAND_PLAIN, staa_ext, staa_ext_timing, PHI2_END_AT(6) },
     {0}, {0}, {0}, {0}, {0},
-    { "JSR",  3, OPERAND_PLAIN, jsr_ext },
+    { "JSR",  3, OPERAND_PLAIN, jsr_ext, jsr_ext_timing, PHI2_END_AT(10) },
     {0}, {0},
     /* C0–CF */
     {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
@@ -597,7 +630,7 @@ static const Instruction mc6800_instructions[256] = {
 static const Instruction mb8861_instructions[256] = {
     /* 00–0F */
     {0},
-    { "NOP",  1, OPERAND_PLAIN, nop },
+    { "NOP",  1, OPERAND_PLAIN, nop, nop_timing, PHI2_END_AT(3) },
     {0},
     {0},
     {0}, {0}, {0}, {0},
@@ -609,25 +642,25 @@ static const Instruction mb8861_instructions[256] = {
     {0}, {0}, {0}, {0},
     {0},
     {0},
-    { "BNE",  2, OPERAND_RELATIVE, bne },
+    { "BNE",  2, OPERAND_RELATIVE, bne, bne_timing, PHI2_END_AT(5) },
     {0},
     {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
     /* 30–3F */
     {0}, {0}, {0}, {0},
     {0},
     {0},
-    { "PSHA", 1, OPERAND_PLAIN, psha },
+    { "PSHA", 1, OPERAND_PLAIN, psha, psha_timing, PHI2_END_AT(5) },
     {0},
     {0},
-    { "RTS",  1, OPERAND_PLAIN, rts },
+    { "RTS",  1, OPERAND_PLAIN, rts, rts_timing, PHI2_END_AT(6) },
     {0},
-    { "RTI",  1, OPERAND_PLAIN, rti },
+    { "RTI",  1, OPERAND_PLAIN, rti, rti_timing, PHI2_END_AT(11) },
     {0}, {0}, {0},
-    { "SWI",  1, OPERAND_PLAIN, swi },
+    { "SWI",  1, OPERAND_PLAIN, swi, swi_timing, PHI2_END_AT(13) },
     /* 40–4F */
     {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
     {0}, {0}, {0}, {0},
-    { "INCA", 1, OPERAND_PLAIN, inca },
+    { "INCA", 1, OPERAND_PLAIN, inca, inca_timing, PHI2_END_AT(3) },
     {0},
     {0},
     {0},
@@ -644,15 +677,15 @@ static const Instruction mb8861_instructions[256] = {
     {0}, {0}, {0}, {0},
     {0},
     {0},
-    { "LDAA", 2, OPERAND_IMMEDIATE, ldaa_imm },
+    { "LDAA", 2, OPERAND_IMMEDIATE, ldaa_imm, ldaa_imm_timing, PHI2_END_AT(3) },
     {0},
     {0},
     {0},
     {0},
-    { "ADDA", 2, OPERAND_IMMEDIATE, adda_imm },
+    { "ADDA", 2, OPERAND_IMMEDIATE, adda_imm, adda_imm_timing, PHI2_END_AT(3) },
     {0},
     {0},
-    { "LDS",  3, OPERAND_IMMEDIATE, lds_imm },
+    { "LDS",  3, OPERAND_IMMEDIATE, lds_imm, lds_imm_timing, PHI2_END_AT(4) },
     {0},
     /* 90–9F */
     {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
@@ -665,9 +698,9 @@ static const Instruction mb8861_instructions[256] = {
     {0},
     {0},
     {0},
-    { "STAA", 3, OPERAND_PLAIN, staa_ext },
+    { "STAA", 3, OPERAND_PLAIN, staa_ext, staa_ext_timing, PHI2_END_AT(6) },
     {0}, {0}, {0}, {0}, {0},
-    { "JSR",  3, OPERAND_PLAIN, jsr_ext },
+    { "JSR",  3, OPERAND_PLAIN, jsr_ext, jsr_ext_timing, PHI2_END_AT(10) },
     {0}, {0},
     /* C0–CF */
     {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
@@ -683,21 +716,47 @@ static const Instruction mb8861_instructions[256] = {
     {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
 };
 
-static void step(Machine *m, Slot *s)
+static PhasePlan *phase_plan(Cpu *c, unsigned tick)
 {
-    if (s->cycle == 0)
-        return;
-
-    s->insn->step(m, s, m->phase);
-
-    if (m->phase == PHI2_END && s->cycle != 0)
-        s->cycle++;
+    return &c->plan[tick & (PHASE_PLAN_SIZE - 1)];
 }
 
-static void step_both(Machine *m)
+static void reserve_instruction(Cpu *c, unsigned tick, const Instruction *insn)
 {
-    step(m, &m->cpu.slots[m->cpu.current ^ 1]);
-    step(m, &m->cpu.slots[m->cpu.current]);
+    const uint8_t *timing = insn->timing;
+    assert(insn->next_fetch != 0 && insn->next_fetch < PHASE_PLAN_SIZE);
+    phase_plan(c, tick + insn->next_fetch)->fetch = true;
+
+    for (unsigned i = 0; timing[i] != 0; i++) {
+        unsigned delay = timing[i];
+        assert(delay < PHASE_PLAN_SIZE);
+        PhasePlan *plan = phase_plan(c, tick + delay);
+        uint8_t job = (uint8_t)((delay << 1) | c->current);
+        if (plan->jobs[0]) {
+            assert(!plan->jobs[1]);
+            plan->jobs[1] = job;
+        } else {
+            plan->jobs[0] = job;
+        }
+    }
+}
+
+static void run_phase_jobs(Machine *m, PhasePlan *plan)
+{
+    unsigned first = plan->jobs[0];
+    if (!first)
+        return;
+
+    unsigned second = plan->jobs[1];
+    plan->jobs[0] = 0;
+    plan->jobs[1] = 0;
+
+    Slot *s = &m->cpu.slots[first & 1];
+    s->insn->step(m, s, first >> 1);
+    if (second) {
+        s = &m->cpu.slots[second & 1];
+        s->insn->step(m, s, second >> 1);
+    }
 }
 
 static void trace_instruction(Machine *m, const Slot *s)
@@ -740,28 +799,31 @@ static bool run_cycle(Machine *m)
 {
     Cpu *c = &m->cpu;
     Trace *t = &m->trace;
-    bool fetching = c->fetch_next;
-    c->fetch_next = false;
     m->cycle++;
+    unsigned tick = (unsigned)m->cycle * 2;
+    PhasePlan *phi1 = phase_plan(c, tick);
+    PhasePlan *phi2 = phase_plan(c, tick + 1);
 
     begin_phase(m, PHI1);
-    step_both(m);
+    run_phase_jobs(m, phi1);
     trace_phase(m);
 
     Slot *current = &c->slots[c->current];
-    if (t->mode == TRACE_INSN && current->cycle == 2) {
+    if (phi1->trace_start) {
+        phi1->trace_start = false;
         t->insn = c->r;
         t->insn_pending = true;
         trace_instruction(m, current);
     }
 
     begin_phase(m, PHI2_END);
-    if (fetching) {
+    if (phi2->fetch) {
+        phi2->fetch = false;
         uint16_t addr = c->fetch_addr;
         uint8_t opcode = bus_read8(m, addr);
         t->fetch = true;
         c->r.pc = (uint16_t)(addr + 1);
-        step_both(m);
+        run_phase_jobs(m, phi2);
         trace_phase(m);
         const Instruction *insn = &c->instructions[opcode];
         if (insn->step == NULL) {
@@ -772,11 +834,14 @@ static bool run_cycle(Machine *m)
 
         c->current ^= 1;
         Slot *s = &c->slots[c->current];
-        assert(s->cycle == 0);
-        *s = (Slot){ .insn = insn, .cycle = 2, .bytes = { opcode }, .size = 1 };
+        assert(!s->active);
+        *s = (Slot){ .insn = insn, .active = true, .bytes = { opcode }, .size = 1 };
+        reserve_instruction(c, tick + 1, insn);
         t->insn_addr = addr;
+        if (t->mode == TRACE_INSN)
+            phase_plan(c, tick + 2)->trace_start = true;
     } else {
-        step_both(m);
+        run_phase_jobs(m, phi2);
         trace_instruction(m, current);
         trace_phase(m);
     }
@@ -988,6 +1053,7 @@ int main(int argc, char **argv)
     trace_phase(&m);
 
     request_fetch(&m.cpu, m.cpu.r.pc);
+    phase_plan(&m.cpu, (unsigned)m.cycle * 2 + 3)->fetch = true;
     while (!m.stopped) {
         if (!run_cycle(&m))
             return 1;
