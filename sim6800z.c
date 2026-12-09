@@ -65,6 +65,7 @@ typedef struct {
     Registers insn;
     uint16_t insn_addr;
     bool insn_pending;
+    bool byte_unknown;
 } Trace;
 
 struct Machine {
@@ -138,6 +139,14 @@ static void trace_bus(Machine *m, char rw, uint16_t addr, uint8_t data)
     m->trace.rw = rw;
     m->trace.addr = addr;
     m->trace.data = data;
+}
+
+static bool peek8(const Machine *m, uint16_t addr, uint8_t *value)
+{
+    if (addr == 0xfeff)
+        return false;
+    *value = m->memory[addr];
+    return true;
 }
 
 static uint8_t bus_read8(Machine *m, uint16_t addr)
@@ -238,6 +247,15 @@ static void load_accumulator(Registers *r, const Slot *s)
         r->b = s->alu.value;
     else
         r->a = s->alu.value;
+}
+
+static void store_accumulator(Machine *m, Slot *s)
+{
+    if (s->bytes[0] & 0x40)
+        s->alu.value = m->cpu.r.b;
+    else
+        s->alu.value = m->cpu.r.a;
+    bus_write8(m, s->address, s->alu.value);
 }
 
 /* Half-cycle offsets from the opcode fetch, at the end of cycle 1. */
@@ -385,7 +403,74 @@ static void inca(Machine *m, Slot *s, unsigned phase)
     }
 }
 
-static void staa_ext(Machine *m, Slot *s, unsigned phase)
+static void st_imm(Machine *m, Slot *s, unsigned phase)
+{
+    Registers *r = &m->cpu.r;
+    switch (phase) {
+    case PHI2_END_AT(2):
+        fetch_operand(m, s, r->pc);
+        s->address = (uint16_t)(r->pc + 1);
+        break;
+    case PHI2_END_AT(3):
+        if (m->trace.mode == TRACE_INSN) {
+            m->trace.byte_unknown = !peek8(m, s->address, &s->bytes[2]);
+            s->size = 3;
+        }
+        store_accumulator(m, s);
+        request_fetch(&m->cpu, (uint16_t)(s->address + 1));
+        break;
+    case PHI1_AT(4):
+        write_ccr(m, N | Z | V, nz(s->alu.value));
+        s->active = false;
+        break;
+    default:
+        assert(0);
+    }
+}
+
+static void st_dir(Machine *m, Slot *s, unsigned phase)
+{
+    Registers *r = &m->cpu.r;
+    switch (phase) {
+    case PHI2_END_AT(2):
+        s->address = fetch_operand(m, s, r->pc);
+        r->pc++;
+        break;
+    case PHI2_END_AT(4):
+        store_accumulator(m, s);
+        request_fetch(&m->cpu, r->pc);
+        break;
+    case PHI1_AT(5):
+        write_ccr(m, N | Z | V, nz(s->alu.value));
+        s->active = false;
+        break;
+    default:
+        assert(0);
+    }
+}
+
+static void st_idx(Machine *m, Slot *s, unsigned phase)
+{
+    Registers *r = &m->cpu.r;
+    switch (phase) {
+    case PHI2_END_AT(2):
+        s->address = (uint16_t)(r->ix + fetch_operand(m, s, r->pc));
+        r->pc++;
+        break;
+    case PHI2_END_AT(6):
+        store_accumulator(m, s);
+        request_fetch(&m->cpu, r->pc);
+        break;
+    case PHI1_AT(7):
+        write_ccr(m, N | Z | V, nz(s->alu.value));
+        s->active = false;
+        break;
+    default:
+        assert(0);
+    }
+}
+
+static void st_ext(Machine *m, Slot *s, unsigned phase)
 {
     Registers *r = &m->cpu.r;
     switch (phase) {
@@ -397,11 +482,11 @@ static void staa_ext(Machine *m, Slot *s, unsigned phase)
         r->pc += 2;
         break;
     case PHI2_END_AT(5):
-        bus_write8(m, s->address, r->a);
+        store_accumulator(m, s);
         request_fetch(&m->cpu, r->pc);
         break;
     case PHI1_AT(6):
-        write_ccr(m, N | Z | V, nz(r->a));
+        write_ccr(m, N | Z | V, nz(s->alu.value));
         s->active = false;
         break;
     default:
@@ -664,7 +749,7 @@ static void nop(Machine *m, Slot *s, unsigned phase)
 END_INSTRUCTIONS
 #include "instruction-timing.inc"
 
-typedef enum { OPERAND_PLAIN, OPERAND_IMMEDIATE, OPERAND_RELATIVE, OPERAND_INDEXED } Operand;
+typedef enum { OPERAND_PLAIN, OPERAND_IMMEDIATE, OPERAND_RELATIVE, OPERAND_INDEXED, OPERAND_STORE_IMMEDIATE } Operand;
 
 struct Instruction {
     const char *name;
@@ -736,7 +821,7 @@ static const Instruction mc6800_instructions[256] = {
     {0},
     {0},
     { "LDAA", 2, OPERAND_IMMEDIATE, ld_imm, ld_imm_timing, PHI2_END_AT(3) },
-    {0},
+    { "STAA", 3, OPERAND_STORE_IMMEDIATE, st_imm, st_imm_timing, PHI2_END_AT(4) },
     {0},
     {0},
     {0},
@@ -748,43 +833,43 @@ static const Instruction mc6800_instructions[256] = {
     /* 90–9F */
     {0}, {0}, {0}, {0}, {0}, {0},
     { "LDAA", 2, OPERAND_PLAIN, ld_dir, ld_dir_timing, PHI2_END_AT(4) },
-    {0},
+    { "STAA", 2, OPERAND_PLAIN, st_dir, st_dir_timing, PHI2_END_AT(5) },
     {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
     /* A0–AF */
     {0}, {0}, {0}, {0}, {0}, {0},
     { "LDAA", 2, OPERAND_INDEXED, ld_idx, ld_idx_timing, PHI2_END_AT(6) },
-    {0},
+    { "STAA", 2, OPERAND_INDEXED, st_idx, st_idx_timing, PHI2_END_AT(7) },
     {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
     /* B0–BF */
     {0}, {0}, {0}, {0},
     {0},
     {0},
     { "LDAA", 3, OPERAND_PLAIN, ld_ext, ld_ext_timing, PHI2_END_AT(5) },
-    { "STAA", 3, OPERAND_PLAIN, staa_ext, staa_ext_timing, PHI2_END_AT(6) },
+    { "STAA", 3, OPERAND_PLAIN, st_ext, st_ext_timing, PHI2_END_AT(6) },
     {0}, {0}, {0}, {0}, {0},
     { "JSR",  3, OPERAND_PLAIN, jsr_ext, jsr_ext_timing, PHI2_END_AT(10) },
     {0}, {0},
     /* C0–CF */
     {0}, {0}, {0}, {0}, {0}, {0},
     { "LDAB", 2, OPERAND_IMMEDIATE, ld_imm, ld_imm_timing, PHI2_END_AT(3) },
-    {0},
+    { "STAB", 3, OPERAND_STORE_IMMEDIATE, st_imm, st_imm_timing, PHI2_END_AT(4) },
     {0}, {0}, {0}, {0}, {0}, {0},
     { "LDX",  3, OPERAND_IMMEDIATE, ldx_imm, ldx_imm_timing, PHI2_END_AT(4) },
     {0},
     /* D0–DF */
     {0}, {0}, {0}, {0}, {0}, {0},
     { "LDAB", 2, OPERAND_PLAIN, ld_dir, ld_dir_timing, PHI2_END_AT(4) },
-    {0},
+    { "STAB", 2, OPERAND_PLAIN, st_dir, st_dir_timing, PHI2_END_AT(5) },
     {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
     /* E0–EF */
     {0}, {0}, {0}, {0}, {0}, {0},
     { "LDAB", 2, OPERAND_INDEXED, ld_idx, ld_idx_timing, PHI2_END_AT(6) },
-    {0},
+    { "STAB", 2, OPERAND_INDEXED, st_idx, st_idx_timing, PHI2_END_AT(7) },
     {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
     /* F0–FF */
     {0}, {0}, {0}, {0}, {0}, {0},
     { "LDAB", 3, OPERAND_PLAIN, ld_ext, ld_ext_timing, PHI2_END_AT(5) },
-    {0},
+    { "STAB", 3, OPERAND_PLAIN, st_ext, st_ext_timing, PHI2_END_AT(6) },
     {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
 };
 
@@ -849,7 +934,7 @@ static const Instruction mb8861_instructions[256] = {
     {0},
     {0},
     { "LDAA", 2, OPERAND_IMMEDIATE, ld_imm, ld_imm_timing, PHI2_END_AT(3) },
-    {0},
+    { "STAA", 3, OPERAND_STORE_IMMEDIATE, st_imm, st_imm_timing, PHI2_END_AT(4) },
     {0},
     {0},
     {0},
@@ -861,43 +946,43 @@ static const Instruction mb8861_instructions[256] = {
     /* 90–9F */
     {0}, {0}, {0}, {0}, {0}, {0},
     { "LDAA", 2, OPERAND_PLAIN, ld_dir, ld_dir_timing, PHI2_END_AT(4) },
-    {0},
+    { "STAA", 2, OPERAND_PLAIN, st_dir, st_dir_timing, PHI2_END_AT(5) },
     {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
     /* A0–AF */
     {0}, {0}, {0}, {0}, {0}, {0},
     { "LDAA", 2, OPERAND_INDEXED, ld_idx, ld_idx_timing, PHI2_END_AT(6) },
-    {0},
+    { "STAA", 2, OPERAND_INDEXED, st_idx, st_idx_timing, PHI2_END_AT(7) },
     {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
     /* B0–BF */
     {0}, {0}, {0}, {0},
     {0},
     {0},
     { "LDAA", 3, OPERAND_PLAIN, ld_ext, ld_ext_timing, PHI2_END_AT(5) },
-    { "STAA", 3, OPERAND_PLAIN, staa_ext, staa_ext_timing, PHI2_END_AT(6) },
+    { "STAA", 3, OPERAND_PLAIN, st_ext, st_ext_timing, PHI2_END_AT(6) },
     {0}, {0}, {0}, {0}, {0},
     { "JSR",  3, OPERAND_PLAIN, jsr_ext, jsr_ext_timing, PHI2_END_AT(10) },
     {0}, {0},
     /* C0–CF */
     {0}, {0}, {0}, {0}, {0}, {0},
     { "LDAB", 2, OPERAND_IMMEDIATE, ld_imm, ld_imm_timing, PHI2_END_AT(3) },
-    {0},
+    { "STAB", 3, OPERAND_STORE_IMMEDIATE, st_imm, st_imm_timing, PHI2_END_AT(4) },
     {0}, {0}, {0}, {0}, {0}, {0},
     { "LDX",  3, OPERAND_IMMEDIATE, ldx_imm, ldx_imm_timing, PHI2_END_AT(4) },
     {0},
     /* D0–DF */
     {0}, {0}, {0}, {0}, {0}, {0},
     { "LDAB", 2, OPERAND_PLAIN, ld_dir, ld_dir_timing, PHI2_END_AT(4) },
-    {0},
+    { "STAB", 2, OPERAND_PLAIN, st_dir, st_dir_timing, PHI2_END_AT(5) },
     {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
     /* E0–EF */
     {0}, {0}, {0}, {0}, {0}, {0},
     { "LDAB", 2, OPERAND_INDEXED, ld_idx, ld_idx_timing, PHI2_END_AT(6) },
-    {0},
+    { "STAB", 2, OPERAND_INDEXED, st_idx, st_idx_timing, PHI2_END_AT(7) },
     {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
     /* F0–FF */
     {0}, {0}, {0}, {0}, {0}, {0},
     { "LDAB", 3, OPERAND_PLAIN, ld_ext, ld_ext_timing, PHI2_END_AT(5) },
-    {0},
+    { "STAB", 3, OPERAND_PLAIN, st_ext, st_ext_timing, PHI2_END_AT(6) },
     {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
 };
 
@@ -958,6 +1043,8 @@ static void trace_instruction(Machine *m, const Slot *s)
                                          s->bytes[1]));
     else if (s->insn->operand == OPERAND_INDEXED)
         snprintf(text, sizeof text, "%s $%02X,X", name, (unsigned)s->bytes[1]);
+    else if (s->insn->operand == OPERAND_STORE_IMMEDIATE)
+        snprintf(text, sizeof text, "%s #$%02X", name, (unsigned)s->bytes[1]);
     else if (s->size == 3)
         snprintf(text, sizeof text, "%s %s$%02X%02X", name,
                  s->insn->operand == OPERAND_IMMEDIATE ? "#" : "",
@@ -972,7 +1059,9 @@ static void trace_instruction(Machine *m, const Slot *s)
     format_ccr(flags, r->cc);
     printf("%04X  ", (unsigned)t->insn_addr);
     for (unsigned i = 0; i < sizeof s->bytes; i++) {
-        if (i < s->size)
+        if (t->byte_unknown && i == 2)
+            printf("?? ");
+        else if (i < s->size)
             printf("%02X ", (unsigned)s->bytes[i]);
         else
             printf("   ");
@@ -980,6 +1069,7 @@ static void trace_instruction(Machine *m, const Slot *s)
     printf(" %-12s %02X %02X %04X %04X |%s|\n", text, (unsigned)r->a,
            (unsigned)r->b, (unsigned)r->ix, (unsigned)r->sp, flags);
     t->insn_pending = false;
+    t->byte_unknown = false;
 }
 
 static inline bool run_cycle(Machine *m, bool trace)
