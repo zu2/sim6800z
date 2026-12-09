@@ -1,0 +1,41 @@
+CYCLE  PHASE AB   DB RW VMA FETCH PC   ACCA ACCB IX   SP   CCR
+000001 phi2  FFFE FF R  1   -     ---- 00   00   0000 0000 | IZ   |
+000002 phi2  FFFF 00 R  1   -     FF00 00   00   0000 0000 | IZ   |
+000003 phi2  FF00 8E R  1   F     FF01 00   00   0000 0000 | IZ   |
+000004 phi2  FF01 00 R  1   -     FF01 00   00   0000 0000 | IZ   |
+000005 phi2  FF02 20 R  1   -     FF01 00   00   0000 0020 | IZ   |
+000006 phi2  FF03 3B R  1   F     FF04 00   00   0000 0020 | IZ   |
+000007 phi1  ---- -- -  -   -     FF04 00   00   0000 0020 | I    |
+000007 phi2  FF04 00 R  1   -     FF04 00   00   0000 0020 | I    |
+000008 phi2  ---- -- -  -   -     FF04 00   00   0000 0021 | I    |
+000009 phi2  0021 D0 R  1   -     FF04 00   00   0000 0021 | I    |
+000010 phi2  0022 81 R  1   -     FF04 00   81   0000 0021 | I    |
+000011 phi2  0023 7F R  1   -     FF04 7F   81   0000 0021 | I    |
+000012 phi2  0024 12 R  1   -     FF04 7F   81   1200 0021 | I    |
+000013 phi2  0025 F0 R  1   -     FF04 7F   81   12F0 0021 | I    |
+000014 phi2  0026 FF R  1   -     FF04 7F   81   12F0 0027 | I    |
+000015 phi2  0027 10 R  1   -     FF04 7F   81   12F0 0027 | I    |
+000016 phi2  FF10 9B R  1   F     FF11 7F   81   12F0 0027 | I    |
+000017 phi2  FF11 F0 R  1   -     FF12 7F   81   12F0 0027 | I    |
+000018 phi2  00F0 81 R  1   -     FF12 7F   81   12F0 0027 | I    |
+000019 phi2  FF12 E2 R  1   F     FF13 00   81   12F0 0027 | I    |
+000020 phi1  ---- -- -  -   -     FF13 00   81   12F0 0027 |HIZ  C|
+000020 phi2  FF13 20 R  1   -     FF14 00   81   12F0 0027 |HIZ  C|
+000023 phi2  1310 FF R  1   -     FF14 00   81   12F0 0027 |HIZ  C|
+000024 phi2  FF14 B1 R  1   F     FF15 00   81   12F0 0027 |HIZ  C|
+000025 phi1  ---- -- -  -   -     FF15 00   81   12F0 0027 |HI N C|
+000025 phi2  FF15 20 R  1   -     FF15 00   81   12F0 0027 |HI N C|
+000026 phi2  FF16 10 R  1   -     FF17 00   81   12F0 0027 |HI N C|
+000027 phi2  2010 01 R  1   -     FF17 00   81   12F0 0027 |HI N C|
+000028 phi2  FF17 F5 R  1   F     FF18 00   81   12F0 0027 |HI N C|
+000029 phi2  FF18 20 R  1   -     FF18 00   81   12F0 0027 |HI N C|
+000030 phi2  FF19 10 R  1   -     FF1A 00   81   12F0 0027 |HI N C|
+000031 phi2  2010 01 R  1   -     FF1A 00   81   12F0 0027 |HI N C|
+000032 phi2  FF1A 86 R  1   F     FF1B 00   81   12F0 0027 |HI N C|
+000033 phi1  ---- -- -  -   -     FF1B 00   81   12F0 0027 |HI   C|
+000033 phi2  FF1B 00 R  1   -     FF1B 00   81   12F0 0027 |HI   C|
+000034 phi2  FF1C B7 R  1   F     FF1D 00   81   12F0 0027 |HI   C|
+000035 phi1  ---- -- -  -   -     FF1D 00   81   12F0 0027 |HIZ  C|
+000035 phi2  FF1D FE R  1   -     FF1D 00   81   12F0 0027 |HIZ  C|
+000036 phi2  FF1E FF R  1   -     FF1F 00   81   12F0 0027 |HIZ  C|
+000038 phi2  FEFF 00 W  1   -     FF1F 00   81   12F0 0027 |HIZ  C|

@@ -1,0 +1,12 @@
+PC    BYTES        INSTRUCTION  A  B  IX   SP   CCR
+FF00  8E 00 20     LDS #$0020   00 00 0000 0000 | IZ   |
+FF03  3B           RTI          00 00 0000 0020 | I    |
+FF10  81 80        CMPA #$80    7F 81 12F0 0027 |HI  VC|
+FF12  C1 81        CMPB #$81    7F 81 12F0 0027 |HI NVC|
+FF14  85 80        BITA #$80    7F 81 12F0 0027 |HIZ   |
+FF16  C5 01        BITB #$01    7F 81 12F0 0027 |HIZ   |
+FF18  84 F0        ANDA #$F0    7F 81 12F0 0027 |HI    |
+FF1A  C8 FF        EORB #$FF    70 81 12F0 0027 |HI    |
+FF1C  8A 03        ORAA #$03    70 7E 12F0 0027 |HI    |
+FF1E  86 00        LDAA #$00    73 7E 12F0 0027 |HI    |
+FF20  B7 FE FF     STAA $FEFF   00 7E 12F0 0027 |HIZ   |
