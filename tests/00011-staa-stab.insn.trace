@@ -2,8 +2,8 @@ PC    BYTES        INSTRUCTION  A  B  IX   SP   CCR
 FF00  CE 12 F0     LDX #$12F0   00 00 0000 0000 | IZ   |
 FF03  86 80        LDAA #$80    00 00 12F0 0000 | I    |
 FF05  C6 00        LDAB #$00    80 00 12F0 0000 | I N  |
-FF07  87 55 33     STAA #$55    80 00 12F0 0000 | IZ   |
-FF0A  C7 AA 44     STAB #$AA    80 00 12F0 0000 | I N  |
+FF07  87 55 33     STAA* #$55   80 00 12F0 0000 | IZ   |
+FF0A  C7 AA 44     STAB* #$AA   80 00 12F0 0000 | I N  |
 FF0D  97 F0        STAA $F0     80 00 12F0 0000 | IZ   |
 FF0F  D7 F1        STAB $F1     80 00 12F0 0000 | I N  |
 FF11  A7 20        STAA $20,X   80 00 12F0 0000 | IZ   |

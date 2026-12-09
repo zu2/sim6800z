@@ -19,10 +19,26 @@ trap 'rm -rf "$tmp"' 0
 
 check_trace()
 {
-    if [ "$2" = insn ]; then
-        "$sim" "$1" > "$tmp/actual.trace" || return 1
-    else
-        "$sim" --trace="$2" "$1" > "$tmp/actual.trace" || return 1
+    case $2 in
+        default|level[1-4])
+            status=0
+            if [ "$2" = default ]; then
+                "$sim" "$1" > "$tmp/stdout" 2> "$tmp/stderr" || status=$?
+            else
+                "$sim" --level="${2#level}" "$1" > "$tmp/stdout" 2> "$tmp/stderr" || status=$?
+            fi
+            { echo "$status"; cat "$tmp/stderr"; } > "$tmp/actual.trace"
+            ;;
+        *)
+            if ! "$sim" --level=2 --trace="$2" "$1" > "$tmp/stdout" 2> "$tmp/actual.trace"; then
+                cat "$tmp/actual.trace" >&2
+                return 1
+            fi
+            ;;
+    esac
+    if [ -s "$tmp/stdout" ]; then
+        cat "$tmp/stdout" >&2
+        return 1
     fi
     diff -u "$3" "$tmp/actual.trace"
 }
@@ -31,7 +47,7 @@ passed=0
 failed=0
 for rom do
     found=false
-    for mode in insn phases events; do
+    for mode in insn phases events default level1 level2 level3 level4; do
         expected=${rom%.s19}.$mode.trace
         if [ ! -f "$expected" ]; then
             continue

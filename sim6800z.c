@@ -78,6 +78,7 @@ struct Machine {
     Phase phase;
     bool stopped;
     uint8_t status;
+    unsigned level;
 };
 
 static void format_ccr(char out[7], uint8_t cc)
@@ -105,22 +106,22 @@ static void trace_phase(const Machine *m)
         (t->mode != TRACE_EVENTS || (!t->rw && !changed(r, &t->before))))
         return;
 
-    printf("%06lu %-5s ", m->cycle, m->phase == PHI1 ? "phi1" : "phi2");
+    fprintf(stderr, "%06lu %-5s ", m->cycle, m->phase == PHI1 ? "phi1" : "phi2");
     if (t->rw) {
-        printf("%04X %02X %c  1   %c     ", (unsigned)t->addr,
+        fprintf(stderr, "%04X %02X %c  1   %c     ", (unsigned)t->addr,
                (unsigned)t->data, t->rw, t->fetch ? 'F' : '-');
     } else {
-        printf("---- -- -  -   -     ");
+        fprintf(stderr, "---- -- -  -   -     ");
     }
 
     if (t->pc_valid)
-        printf("%04X ", (unsigned)r->pc);
+        fprintf(stderr, "%04X ", (unsigned)r->pc);
     else
-        printf("---- ");
+        fprintf(stderr, "---- ");
 
     char flags[7];
     format_ccr(flags, r->cc);
-    printf("%02X   %02X   %04X %04X |%s|\n", (unsigned)r->a, (unsigned)r->b,
+    fprintf(stderr, "%02X   %02X   %04X %04X |%s|\n", (unsigned)r->a, (unsigned)r->b,
            (unsigned)r->ix, (unsigned)r->sp, flags);
 }
 
@@ -1138,6 +1139,27 @@ static void daa(Machine *m, Slot *s, unsigned phase)
     }
 }
 
+static void nba(Machine *m, Slot *s, unsigned phase)
+{
+    Registers *r = &m->cpu.r;
+    switch (phase) {
+    case PHI2_END_AT(2):
+        (void)bus_read8(m, r->pc);
+        s->alu.value = r->a & r->b;
+        request_fetch(&m->cpu, r->pc);
+        break;
+    case PHI2_END_AT(3):
+        r->a = s->alu.value;
+        break;
+    case PHI1_AT(4):
+        write_ccr(m, N | Z | V, nz(s->alu.value));
+        s->active = false;
+        break;
+    default:
+        assert(0);
+    }
+}
+
 static void tab_tba(Machine *m, Slot *s, unsigned phase)
 {
     Registers *r = &m->cpu.r;
@@ -1574,7 +1596,7 @@ struct Instruction {
 
 static const Instruction mc6800_instructions[256] = {
     /* 00–0F */
-    {0},
+    { "NOP*", 1, OPERAND_PLAIN, nop, nop_timing, PHI2_END_AT(3) },
     { "NOP",  1, OPERAND_PLAIN, nop, nop_timing, PHI2_END_AT(3) },
     {0},
     {0},
@@ -1592,7 +1614,9 @@ static const Instruction mc6800_instructions[256] = {
     /* 10–1F */
     { "SBA",  1, OPERAND_PLAIN, aba_sba_cba, aba_sba_cba_timing, PHI2_END_AT(3) },
     { "CBA",  1, OPERAND_PLAIN, aba_sba_cba, aba_sba_cba_timing, PHI2_END_AT(3) },
-    {0}, {0}, {0}, {0},
+    {0}, {0},
+    { "NBA*", 1, OPERAND_PLAIN, nba, nba_timing, PHI2_END_AT(3) },
+    {0},
     { "TAB",  1, OPERAND_PLAIN, tab_tba, tab_tba_timing, PHI2_END_AT(3) },
     { "TBA",  1, OPERAND_PLAIN, tab_tba, tab_tba_timing, PHI2_END_AT(3) },
     {0},
@@ -1660,12 +1684,12 @@ static const Instruction mc6800_instructions[256] = {
     /* 80–8F */
     ALU_IMM(SUBA), ALU_IMM(CMPA), ALU_IMM(SBCA), {0},
     ALU_IMM(ANDA), ALU_IMM(BITA), ALU_IMM(LDAA),
-    { "STAA", 3, OPERAND_STORE_IMMEDIATE, st_imm, st_imm_timing, PHI2_END_AT(4) },
+    { "STAA*", 3, OPERAND_STORE_IMMEDIATE, st_imm, st_imm_timing, PHI2_END_AT(4) },
     ALU_IMM(EORA), ALU_IMM(ADCA), ALU_IMM(ORAA), ALU_IMM(ADDA),
     { "CPX",  3, OPERAND_IMMEDIATE, cpx_imm, cpx_imm_timing, PHI2_END_AT(4) },
     { "BSR",  2, OPERAND_RELATIVE, bsr_jsr_idx, bsr_jsr_idx_timing, PHI2_END_AT(9) },
     { "LDS",  3, OPERAND_IMMEDIATE, lds_imm, lds_imm_timing, PHI2_END_AT(4) },
-    { "STS",  4, OPERAND_STORE_IMMEDIATE, st16_imm, st16_imm_timing, PHI2_END_AT(5) },
+    { "STS*",  4, OPERAND_STORE_IMMEDIATE, st16_imm, st16_imm_timing, PHI2_END_AT(5) },
     /* 90–9F */
     ALU_DIR(SUBA), ALU_DIR(CMPA), ALU_DIR(SBCA), {0},
     ALU_DIR(ANDA), ALU_DIR(BITA), ALU_DIR(LDAA),
@@ -1696,10 +1720,10 @@ static const Instruction mc6800_instructions[256] = {
     /* C0–CF */
     ALU_IMM(SUBB), ALU_IMM(CMPB), ALU_IMM(SBCB), {0},
     ALU_IMM(ANDB), ALU_IMM(BITB), ALU_IMM(LDAB),
-    { "STAB", 3, OPERAND_STORE_IMMEDIATE, st_imm, st_imm_timing, PHI2_END_AT(4) },
+    { "STAB*", 3, OPERAND_STORE_IMMEDIATE, st_imm, st_imm_timing, PHI2_END_AT(4) },
     ALU_IMM(EORB), ALU_IMM(ADCB), ALU_IMM(ORAB), ALU_IMM(ADDB),
     {0}, {0}, { "LDX",  3, OPERAND_IMMEDIATE, ldx_imm, ldx_imm_timing, PHI2_END_AT(4) },
-    { "STX",  4, OPERAND_STORE_IMMEDIATE, st16_imm, st16_imm_timing, PHI2_END_AT(5) },
+    { "STX*",  4, OPERAND_STORE_IMMEDIATE, st16_imm, st16_imm_timing, PHI2_END_AT(5) },
     /* D0–DF */
     ALU_DIR(SUBB), ALU_DIR(CMPB), ALU_DIR(SBCB), {0},
     ALU_DIR(ANDB), ALU_DIR(BITB), ALU_DIR(LDAB),
@@ -1728,7 +1752,7 @@ static const Instruction mc6800_instructions[256] = {
 
 static const Instruction mb8861_instructions[256] = {
     /* 00–0F */
-    {0},
+    { "NOP*", 1, OPERAND_PLAIN, nop, nop_timing, PHI2_END_AT(3) },
     { "NOP",  1, OPERAND_PLAIN, nop, nop_timing, PHI2_END_AT(3) },
     {0},
     {0},
@@ -1746,7 +1770,9 @@ static const Instruction mb8861_instructions[256] = {
     /* 10–1F */
     { "SBA",  1, OPERAND_PLAIN, aba_sba_cba, aba_sba_cba_timing, PHI2_END_AT(3) },
     { "CBA",  1, OPERAND_PLAIN, aba_sba_cba, aba_sba_cba_timing, PHI2_END_AT(3) },
-    {0}, {0}, {0}, {0},
+    {0}, {0},
+    { "NBA*", 1, OPERAND_PLAIN, nba, nba_timing, PHI2_END_AT(3) },
+    {0},
     { "TAB",  1, OPERAND_PLAIN, tab_tba, tab_tba_timing, PHI2_END_AT(3) },
     { "TBA",  1, OPERAND_PLAIN, tab_tba, tab_tba_timing, PHI2_END_AT(3) },
     {0},
@@ -1814,12 +1840,12 @@ static const Instruction mb8861_instructions[256] = {
     /* 80–8F */
     ALU_IMM(SUBA), ALU_IMM(CMPA), ALU_IMM(SBCA), {0},
     ALU_IMM(ANDA), ALU_IMM(BITA), ALU_IMM(LDAA),
-    { "STAA", 3, OPERAND_STORE_IMMEDIATE, st_imm, st_imm_timing, PHI2_END_AT(4) },
+    { "STAA*", 3, OPERAND_STORE_IMMEDIATE, st_imm, st_imm_timing, PHI2_END_AT(4) },
     ALU_IMM(EORA), ALU_IMM(ADCA), ALU_IMM(ORAA), ALU_IMM(ADDA),
     { "CPX",  3, OPERAND_IMMEDIATE, cpx_imm, cpx_imm_timing, PHI2_END_AT(4) },
     { "BSR",  2, OPERAND_RELATIVE, bsr_jsr_idx, bsr_jsr_idx_timing, PHI2_END_AT(9) },
     { "LDS",  3, OPERAND_IMMEDIATE, lds_imm, lds_imm_timing, PHI2_END_AT(4) },
-    { "STS",  4, OPERAND_STORE_IMMEDIATE, st16_imm, st16_imm_timing, PHI2_END_AT(5) },
+    { "STS*",  4, OPERAND_STORE_IMMEDIATE, st16_imm, st16_imm_timing, PHI2_END_AT(5) },
     /* 90–9F */
     ALU_DIR(SUBA), ALU_DIR(CMPA), ALU_DIR(SBCA), {0},
     ALU_DIR(ANDA), ALU_DIR(BITA), ALU_DIR(LDAA),
@@ -1850,10 +1876,10 @@ static const Instruction mb8861_instructions[256] = {
     /* C0–CF */
     ALU_IMM(SUBB), ALU_IMM(CMPB), ALU_IMM(SBCB), {0},
     ALU_IMM(ANDB), ALU_IMM(BITB), ALU_IMM(LDAB),
-    { "STAB", 3, OPERAND_STORE_IMMEDIATE, st_imm, st_imm_timing, PHI2_END_AT(4) },
+    { "STAB*", 3, OPERAND_STORE_IMMEDIATE, st_imm, st_imm_timing, PHI2_END_AT(4) },
     ALU_IMM(EORB), ALU_IMM(ADCB), ALU_IMM(ORAB), ALU_IMM(ADDB),
     {0}, {0}, { "LDX",  3, OPERAND_IMMEDIATE, ldx_imm, ldx_imm_timing, PHI2_END_AT(4) },
-    { "STX",  4, OPERAND_STORE_IMMEDIATE, st16_imm, st16_imm_timing, PHI2_END_AT(5) },
+    { "STX*",  4, OPERAND_STORE_IMMEDIATE, st16_imm, st16_imm_timing, PHI2_END_AT(5) },
     /* D0–DF */
     ALU_DIR(SUBB), ALU_DIR(CMPB), ALU_DIR(SBCB), {0},
     ALU_DIR(ANDB), ALU_DIR(BITB), ALU_DIR(LDAB),
@@ -1951,20 +1977,39 @@ static void trace_instruction(Machine *m, const Slot *s)
 
     const Registers *r = &t->insn;
     format_ccr(flags, r->cc);
-    printf("%04X  ", (unsigned)t->insn_addr);
+    fprintf(stderr, "%04X  ", (unsigned)t->insn_addr);
     for (unsigned i = 0; i < sizeof s->bytes; i++) {
         if (t->unknown_bytes & (1u << i))
-            printf("?? ");
+            fprintf(stderr, "?? ");
         else if (i < s->size)
-            printf("%02X ", (unsigned)s->bytes[i]);
+            fprintf(stderr, "%02X ", (unsigned)s->bytes[i]);
         else
-            printf("   ");
+            fprintf(stderr, "   ");
     }
-    printf(" %-12s %02X %02X %04X %04X |%s|\n", text, (unsigned)r->a,
+    fprintf(stderr, " %-12s %02X %02X %04X %04X |%s|\n", text, (unsigned)r->a,
            (unsigned)r->b, (unsigned)r->ix, (unsigned)r->sp, flags);
     t->insn_pending = false;
     t->unknown_bytes = 0;
 }
+
+/* Minimum execution level by opcode, one row per high nibble. */
+static const char opcode_levels[] =
+    "3133331111111111"
+    "1133231131313333"
+    "1311111111111111"
+    "1111111131314411"
+    "1331131111131131"
+    "1331131111131131"
+    "1331131111131111"
+    "1331131111131111"
+    "1113111211111112"
+    "1113111111111411"
+    "1113111111111111"
+    "1113111111111111"
+    "1113111211113312"
+    "1113111111113411"
+    "1113111111113311"
+    "1113111111113311";
 
 static inline bool run_cycle(Machine *m, bool trace)
 {
@@ -2001,8 +2046,17 @@ static inline bool run_cycle(Machine *m, bool trace)
             trace_phase(m);
         const Instruction *insn = &c->instructions[opcode];
         if (insn->step == NULL) {
-            fprintf(stderr, "Unsupported opcode %02X at %04X\n",
-                    (unsigned)opcode, (unsigned)addr);
+            char flags[7];
+            format_ccr(flags, c->r.cc);
+            fprintf(stderr, "%04X  %02X           %-12s %02X %02X %04X %04X |%s|  ",
+                    (unsigned)addr, (unsigned)opcode, insn->name ? insn->name : "?",
+                    (unsigned)c->r.a, (unsigned)c->r.b, (unsigned)c->r.ix,
+                    (unsigned)c->r.sp, flags);
+            if ((unsigned)(opcode_levels[opcode] - '0') > m->level)
+                fprintf(stderr, "disabled at level %u\n", m->level);
+            else
+                fputs("unsupported opcode\n", stderr);
+            m->status = opcode ? opcode : 1;
             return false;
         }
 
@@ -2200,28 +2254,39 @@ static bool trace_mode(const char *arg, TraceMode *mode)
 int main(int argc, char **argv)
 {
     Machine m = {0};
-    m.cpu.instructions = mc6800_instructions;
+    Instruction instructions[256];
+    const Instruction *model = mc6800_instructions;
+    m.trace.mode = TRACE_NONE;
+    m.level = 1;
     while (argc > 1 && argv[1][0] == '-') {
         if (strcmp(argv[1], "--cpu=mc6800") == 0)
-            m.cpu.instructions = mc6800_instructions;
+            model = mc6800_instructions;
         else if (strcmp(argv[1], "--cpu=mb8861") == 0)
-            m.cpu.instructions = mb8861_instructions;
+            model = mb8861_instructions;
+        else if (strncmp(argv[1], "--level=", 8) == 0 &&
+                 argv[1][8] >= '1' && argv[1][8] <= '4' && !argv[1][9])
+            m.level = (unsigned)(argv[1][8] - '0');
         else if (!trace_mode(argv[1], &m.trace.mode))
             break;
         argv++;
         argc--;
     }
     if (argc != 2 || argv[1][0] == '-') {
-        fprintf(stderr, "usage: sim6800z [--cpu=mc6800|mb8861] [--trace=insn|events|phases|none] ROM.bin|ROM.s19\n");
+        fprintf(stderr, "usage: sim6800z [--cpu=mc6800|mb8861] [--level=1|2|3|4] [--trace=insn|events|phases|none] ROM.bin|ROM.s19\n");
         return 1;
     }
+    memcpy(instructions, model, sizeof instructions);
+    for (unsigned i = 0; i < 256; i++)
+        if ((unsigned)(opcode_levels[i] - '0') > m.level)
+            instructions[i].step = NULL;
+    m.cpu.instructions = instructions;
     if (!load_rom(&m, argv[1]))
         return 1;
 
     if (m.trace.mode == TRACE_INSN)
-        puts("PC    BYTES        INSTRUCTION  A  B  IX   SP   CCR");
+        fputs("PC    BYTES        INSTRUCTION  A  B  IX   SP   CCR\n", stderr);
     else if (m.trace.mode != TRACE_NONE)
-        puts("CYCLE  PHASE AB   DB RW VMA FETCH PC   ACCA ACCB IX   SP   CCR");
+        fputs("CYCLE  PHASE AB   DB RW VMA FETCH PC   ACCA ACCB IX   SP   CCR\n", stderr);
 
     /* Deterministic power-on CCR matching the reference model's seed. */
     m.cpu.r.cc = I | Z;
@@ -2245,7 +2310,7 @@ int main(int argc, char **argv)
     request_fetch(&m.cpu, m.cpu.r.pc);
     phase_plan(&m.cpu, (unsigned)m.cycle * 2 + 3)->fetch = true;
     if (!run(&m, trace))
-        return 1;
+        return m.status;
 
     if (m.status != 0) {
         fprintf(stderr, "***FAIL %u\n", (unsigned)m.status);
