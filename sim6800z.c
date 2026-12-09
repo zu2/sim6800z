@@ -57,6 +57,7 @@ typedef struct {
     unsigned current;
     Registers r;
     uint16_t fetch_addr;
+    bool waiting;
     bool irq_low, irq_sample;
     bool nmi_low, nmi_sample, nmi_pending;
 } Cpu;
@@ -460,6 +461,8 @@ static void hcf_read(Machine *m, Slot *s, unsigned phase)
     bus_read8(m, s->address++);
     reserve_job(&m->cpu, (unsigned)m->cycle * 2 + 3, phase);
 }
+
+static void reserve_vector(Machine *m, Slot *s);
 
 #define BEGIN_INSTRUCTIONS
 #define END_INSTRUCTIONS
@@ -1695,18 +1698,32 @@ static void interrupt_entry(Machine *m, Slot *s, unsigned phase)
     case PHI2_END_AT(9):
         bus_write8(m, (uint16_t)(r->sp - 5), (uint8_t)(0xc0 | r->cc));
         r->sp -= 6;
+        if (s->address == 0) {
+            m->cpu.waiting = true;
+            break;
+        }
         if (s->address == 0xfff8 && m->cpu.nmi_pending) {
             s->address = 0xfffc;
             m->cpu.nmi_pending = false;
         }
+        reserve_vector(m, s);
         break;
-    case PHI1_AT(11):
+    default:
+        assert(0);
+    }
+}
+
+/* Relative to the end of stacking or the end of the wait. */
+static void interrupt_vector(Machine *m, Slot *s, unsigned phase)
+{
+    switch (phase) {
+    case PHI1_AT(3):
         write_ccr(m, I, I);
         break;
-    case PHI2_END_AT(11):
+    case PHI2_END_AT(3):
         s->alu.value = bus_read8(m, s->address);
         break;
-    case PHI2_END_AT(12):
+    case PHI2_END_AT(4):
         request_fetch(&m->cpu, (uint16_t)s->alu.value << 8 | bus_read8(m, s->address + 1));
         s->active = false;
         break;
@@ -1762,8 +1779,8 @@ struct Instruction {
 #define NOP_ALIAS { "NOP*", 1, OPERAND_PLAIN, nop, nop_timing, PHI2_END_AT(3) }
 
 static const Instruction hardware_interrupt[] = {
-    { "IRQ", 0, OPERAND_PLAIN, interrupt_entry, interrupt_entry_timing, PHI2_END_AT(13) },
-    { "NMI", 0, OPERAND_PLAIN, interrupt_entry, interrupt_entry_timing, PHI2_END_AT(13) },
+    { "IRQ", 0, OPERAND_PLAIN, interrupt_entry, interrupt_entry_timing, 0 },
+    { "NMI", 0, OPERAND_PLAIN, interrupt_entry, interrupt_entry_timing, 0 },
 };
 
 static const Instruction mc6800_instructions[256] = {
@@ -1830,8 +1847,8 @@ static const Instruction mc6800_instructions[256] = {
     { "RTI",  1, OPERAND_PLAIN, rti, rti_timing, PHI2_END_AT(11) },
     { "HCF*", 1, OPERAND_PLAIN, hcf_stack, hcf_stack_timing, 0 },
     { "HCF*", 1, OPERAND_PLAIN, hcf_stack, hcf_stack_timing, 0 },
-    {0},
-    { "SWI",  1, OPERAND_PLAIN, interrupt_entry, interrupt_entry_timing, PHI2_END_AT(13) },
+    { "WAI",  1, OPERAND_PLAIN, interrupt_entry, interrupt_entry_timing, 0 },
+    { "SWI",  1, OPERAND_PLAIN, interrupt_entry, interrupt_entry_timing, 0 },
     /* 40–4F */
     UNARY_ACC(NEGA), UNARY_ACC(NEGA*), UNARY_ACC(COMA*), UNARY_ACC(COMA),
     UNARY_ACC(LSRA), UNARY_ACC(LSRA*), UNARY_ACC(RORA), UNARY_ACC(ASRA),
@@ -1991,8 +2008,9 @@ static const Instruction mb8861_instructions[256] = {
     { "RTS",  1, OPERAND_PLAIN, rts, rts_timing, PHI2_END_AT(6) },
     {0},
     { "RTI",  1, OPERAND_PLAIN, rti, rti_timing, PHI2_END_AT(11) },
-    {0}, {0}, {0},
-    { "SWI",  1, OPERAND_PLAIN, interrupt_entry, interrupt_entry_timing, PHI2_END_AT(13) },
+    {0}, {0},
+    { "WAI",  1, OPERAND_PLAIN, interrupt_entry, interrupt_entry_timing, 0 },
+    { "SWI",  1, OPERAND_PLAIN, interrupt_entry, interrupt_entry_timing, 0 },
     /* 40–4F */
     UNARY_ACC(NEGA), {0}, {0}, UNARY_ACC(COMA),
     UNARY_ACC(LSRA), {0}, UNARY_ACC(RORA), UNARY_ACC(ASRA),
@@ -2101,6 +2119,15 @@ static void reserve_instruction(Cpu *c, unsigned tick, const Instruction *insn)
     }
 }
 
+static void reserve_vector(Machine *m, Slot *s)
+{
+    static const Instruction vector = {
+        NULL, 0, OPERAND_PLAIN, interrupt_vector, interrupt_vector_timing, PHI2_END_AT(5)
+    };
+    s->step = interrupt_vector;
+    reserve_instruction(&m->cpu, (unsigned)m->cycle * 2 + 1, &vector);
+}
+
 static inline void run_phase_jobs(Machine *m, PhasePlan *plan)
 {
     unsigned first = plan->jobs[0];
@@ -2204,6 +2231,7 @@ static inline bool run_cycle(Machine *m, bool trace)
     }
 
     begin_phase(m, PHI2_END, trace);
+    bool nmi_before_phi2 = c->nmi_pending;
     bool nmi_edge = c->nmi_low && !c->nmi_sample;
     c->nmi_sample = c->nmi_low;
     if (!phi2->fetch)
@@ -2250,7 +2278,7 @@ static inline bool run_cycle(Machine *m, bool trace)
         };
         if (interrupted_fetch)
             s->address = take_nmi ? 0xfffc : 0xfff8;
-        else if (insn->step == interrupt_entry)
+        else if (opcode == 0x3f)
             s->address = 0xfffa;
         reserve_instruction(c, tick + 1, insn);
         if (trace && t->mode == TRACE_INSN) {
@@ -2263,6 +2291,12 @@ static inline bool run_cycle(Machine *m, bool trace)
             trace_instruction(m, current);
             trace_phase(m);
         }
+    }
+    if (c->waiting && (nmi_before_phi2 || c->irq_sample)) {
+        current->address = nmi_before_phi2 ? 0xfffc : 0xfff8;
+        c->nmi_pending = nmi_edge;
+        c->waiting = false;
+        reserve_vector(m, current);
     }
     c->irq_sample = c->irq_low && !(c->r.cc & I);
     return true;
