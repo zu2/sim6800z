@@ -2449,9 +2449,12 @@ static bool run_fast(Machine *m, bool trace)
         bool irq = c->irq_low && !(c->r.cc & I);
         uint8_t op = bus_read8(m, addr);
         const Instruction *insn = &c->instructions[op];
-        Slot slot = { .active = true, .size = 1, .bytes = { op } };
+        Slot slot = { .step = insn->step, .insn = insn, .active = true,
+                      .size = 1, .bytes = { op } };
         if (irq || nmi) {
             insn = &hardware_interrupt[nmi];
+            slot.insn = insn;
+            slot.step = insn->step;
             slot.address = nmi ? 0xfffc : 0xfff8;
             slot.size = 0;
             c->nmi_pending = false;
@@ -2463,8 +2466,6 @@ static bool run_fast(Machine *m, bool trace)
             if (op == 0x3f)
                 slot.address = 0xfffa;
         }
-        slot.insn = insn;
-        slot.step = insn->step;
         m->insn_cycle = m->cycle - 3;
         if (trace) {
             m->trace.insn_addr = addr;
