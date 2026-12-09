@@ -1075,6 +1075,69 @@ static void aba_sba_cba(Machine *m, Slot *s, unsigned phase)
     }
 }
 
+static void tap(Machine *m, Slot *s, unsigned phase)
+{
+    Registers *r = &m->cpu.r;
+    switch (phase) {
+    case PHI2_END_AT(2):
+        (void)bus_read8(m, r->pc);
+        request_fetch(&m->cpu, r->pc);
+        break;
+    case PHI1_AT(3):
+        r->cc = r->a & 0x3f;
+        s->active = false;
+        break;
+    default:
+        assert(0);
+    }
+}
+
+static void tpa(Machine *m, Slot *s, unsigned phase)
+{
+    Registers *r = &m->cpu.r;
+    switch (phase) {
+    case PHI2_END_AT(2):
+        (void)bus_read8(m, r->pc);
+        s->alu.value = 0xc0 | r->cc;
+        request_fetch(&m->cpu, r->pc);
+        break;
+    case PHI2_END_AT(3):
+        r->a = s->alu.value;
+        s->active = false;
+        break;
+    default:
+        assert(0);
+    }
+}
+
+static void daa(Machine *m, Slot *s, unsigned phase)
+{
+    Registers *r = &m->cpu.r;
+    switch (phase) {
+    case PHI2_END_AT(2): {
+        uint8_t correction = 0;
+        (void)bus_read8(m, r->pc);
+        if ((r->a & 0x0f) > 9 || (r->cc & H))
+            correction |= 0x06;
+        if (r->a > 0x99 || (r->cc & C))
+            correction |= 0x60;
+        s->alu = add8(r->a, correction, 0);
+        s->alu.flags |= r->cc & C;
+        request_fetch(&m->cpu, r->pc);
+        break;
+    }
+    case PHI2_END_AT(3):
+        r->a = s->alu.value;
+        break;
+    case PHI1_AT(4):
+        write_ccr(m, N | Z | V | C, s->alu.flags);
+        s->active = false;
+        break;
+    default:
+        assert(0);
+    }
+}
+
 static void tab_tba(Machine *m, Slot *s, unsigned phase)
 {
     Registers *r = &m->cpu.r;
@@ -1515,7 +1578,9 @@ static const Instruction mc6800_instructions[256] = {
     { "NOP",  1, OPERAND_PLAIN, nop, nop_timing, PHI2_END_AT(3) },
     {0},
     {0},
-    {0}, {0}, {0}, {0},
+    {0}, {0},
+    { "TAP",  1, OPERAND_PLAIN, tap, tap_timing, PHI2_END_AT(3) },
+    { "TPA",  1, OPERAND_PLAIN, tpa, tpa_timing, PHI2_END_AT(3) },
     { "INX",  1, OPERAND_PLAIN, inx_dex, inx_dex_timing, PHI2_END_AT(5) },
     { "DEX",  1, OPERAND_PLAIN, inx_dex, inx_dex_timing, PHI2_END_AT(5) },
     { "CLV",  1, OPERAND_PLAIN, set_clear_flag, set_clear_flag_timing, PHI2_END_AT(3) },
@@ -1530,7 +1595,9 @@ static const Instruction mc6800_instructions[256] = {
     {0}, {0}, {0}, {0},
     { "TAB",  1, OPERAND_PLAIN, tab_tba, tab_tba_timing, PHI2_END_AT(3) },
     { "TBA",  1, OPERAND_PLAIN, tab_tba, tab_tba_timing, PHI2_END_AT(3) },
-    {0}, {0}, {0},
+    {0},
+    { "DAA",  1, OPERAND_PLAIN, daa, daa_timing, PHI2_END_AT(3) },
+    {0},
     { "ABA",  1, OPERAND_PLAIN, aba_sba_cba, aba_sba_cba_timing, PHI2_END_AT(3) },
     {0}, {0}, {0}, {0},
     /* 20–2F */
@@ -1665,7 +1732,9 @@ static const Instruction mb8861_instructions[256] = {
     { "NOP",  1, OPERAND_PLAIN, nop, nop_timing, PHI2_END_AT(3) },
     {0},
     {0},
-    {0}, {0}, {0}, {0},
+    {0}, {0},
+    { "TAP",  1, OPERAND_PLAIN, tap, tap_timing, PHI2_END_AT(3) },
+    { "TPA",  1, OPERAND_PLAIN, tpa, tpa_timing, PHI2_END_AT(3) },
     { "INX",  1, OPERAND_PLAIN, inx_dex, inx_dex_timing, PHI2_END_AT(5) },
     { "DEX",  1, OPERAND_PLAIN, inx_dex, inx_dex_timing, PHI2_END_AT(5) },
     { "CLV",  1, OPERAND_PLAIN, set_clear_flag, set_clear_flag_timing, PHI2_END_AT(3) },
@@ -1680,7 +1749,9 @@ static const Instruction mb8861_instructions[256] = {
     {0}, {0}, {0}, {0},
     { "TAB",  1, OPERAND_PLAIN, tab_tba, tab_tba_timing, PHI2_END_AT(3) },
     { "TBA",  1, OPERAND_PLAIN, tab_tba, tab_tba_timing, PHI2_END_AT(3) },
-    {0}, {0}, {0},
+    {0},
+    { "DAA",  1, OPERAND_PLAIN, daa, daa_timing, PHI2_END_AT(3) },
+    {0},
     { "ABA",  1, OPERAND_PLAIN, aba_sba_cba, aba_sba_cba_timing, PHI2_END_AT(3) },
     {0}, {0}, {0}, {0},
     /* 20–2F */

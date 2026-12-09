@@ -1,0 +1,21 @@
+PC    BYTES        INSTRUCTION  A  B  IX   SP   CCR
+FF00  86 FF        LDAA #$FF    00 00 0000 0000 | IZ   |
+FF02  06           TAP          FF 00 0000 0000 | I N  |
+FF03  07           TPA          FF 00 0000 0000 |HIZNVC|
+FF04  86 00        LDAA #$00    FF 00 0000 0000 |HIZNVC|
+FF06  06           TAP          00 00 0000 0000 |HIZ  C|
+FF07  07           TPA          00 00 0000 0000 |      |
+FF08  86 79        LDAA #$79    C0 00 0000 0000 |      |
+FF0A  8B 01        ADDA #$01    79 00 0000 0000 |      |
+FF0C  19           DAA          7A 00 0000 0000 |      |
+FF0D  07           TPA          80 00 0000 0000 |   NV |
+FF0E  86 99        LDAA #$99    CA 00 0000 0000 |   NV |
+FF10  8B 01        ADDA #$01    99 00 0000 0000 |   N  |
+FF12  19           DAA          9A 00 0000 0000 |   N  |
+FF13  07           TPA          00 00 0000 0000 |  Z  C|
+FF14  86 09        LDAA #$09    C5 00 0000 0000 |  Z  C|
+FF16  8B 99        ADDA #$99    09 00 0000 0000 |     C|
+FF18  19           DAA          A2 00 0000 0000 |H  N  |
+FF19  07           TPA          08 00 0000 0000 |H    C|
+FF1A  86 00        LDAA #$00    E1 00 0000 0000 |H    C|
+FF1C  B7 FE FF     STAA $FEFF   00 00 0000 0000 |H Z  C|
