@@ -275,6 +275,10 @@ static void accumulator_alu(const Registers *r, Slot *s, uint8_t operand)
         s->alu = add8(a, operand, op == OP_ADC && (r->cc & C));
         s->cc_mask = H | N | Z | V | C;
         return;
+    case 3:                         /* SUB*: always subtract the borrow */
+        s->alu = sub8(a, operand, 1);
+        s->cc_mask = N | Z | V | C;
+        return;
     case OP_SUB:
     case OP_CMP:
     case OP_SBC:
@@ -351,6 +355,9 @@ static void unary_alu(Slot *s, uint8_t value, uint8_t cc)
     case U_ASL:
     case U_ROL:
         s->alu = add8(value, value, op == U_ROL && (cc & C));
+        return;
+    case 11:                        /* DEC*: carry from value + $ff */
+        s->alu = add8(value, 0xff, 0);
         return;
     case U_DEC:
     case U_INC:
@@ -552,7 +559,8 @@ static void unary_acc(Machine *m, Slot *s, unsigned phase)
         request_fetch(&m->cpu, r->pc);
         break;
     case PHI2_END_AT(3):
-        if ((s->bytes[0] & 0x0f) != U_TST) {
+        if ((s->bytes[0] & 0x0f) != U_TST &&
+            (s->bytes[0] & 0x0f) != 1 && (s->bytes[0] & 0x0f) != 5) {
             if (s->bytes[0] & 0x10)
                 r->b = s->alu.value;
             else
@@ -1058,11 +1066,15 @@ static void aba_sba_cba(Machine *m, Slot *s, unsigned phase)
     switch (phase) {
     case PHI2_END_AT(2):
         (void)bus_read8(m, r->pc);
-        if (s->bytes[0] == 0x1b) {
-            s->alu = add8(r->a, r->b, 0);
-            s->cc_mask = H | N | Z | V | C;
+        if (s->bytes[0] >= 0x1a) {
+            s->alu = add8(r->a, r->b, s->bytes[0] == 0x1c);
+            s->cc_mask = N | Z | V;
+            if (s->bytes[0] == 0x1a || s->bytes[0] == 0x1b)
+                s->cc_mask |= H;
+            if (s->bytes[0] == 0x1b || s->bytes[0] == 0x1d)
+                s->cc_mask |= C;
         } else {
-            s->alu = sub8(r->a, r->b, 0);
+            s->alu = sub8(r->a, r->b, s->bytes[0] >= 0x12);
             s->cc_mask = N | Z | V | C;
         }
         request_fetch(&m->cpu, r->pc);
@@ -1135,7 +1147,7 @@ static void daa(Machine *m, Slot *s, unsigned phase)
         r->a = s->alu.value;
         break;
     case PHI1_AT(4):
-        write_ccr(m, N | Z | V | C, s->alu.flags);
+        write_ccr(m, s->bytes[0] == 0x18 ? N | Z | V : N | Z | V | C, s->alu.flags);
         s->active = false;
         break;
     default:
@@ -1153,7 +1165,8 @@ static void nba(Machine *m, Slot *s, unsigned phase)
         request_fetch(&m->cpu, r->pc);
         break;
     case PHI2_END_AT(3):
-        r->a = s->alu.value;
+        if (s->bytes[0] == 0x14)
+            r->a = s->alu.value;
         break;
     case PHI1_AT(4):
         write_ccr(m, N | Z | V, nz(s->alu.value));
@@ -1182,6 +1195,8 @@ static void tab_tba(Machine *m, Slot *s, unsigned phase)
         break;
     case PHI1_AT(4):
         write_ccr(m, N | Z | V, s->alu.flags);
+        if (s->bytes[0] == 0x1f)
+            write_ccr(m, C, C);
         s->active = false;
         break;
     default:
@@ -1618,17 +1633,20 @@ static const Instruction mc6800_instructions[256] = {
     /* 10–1F */
     { "SBA",  1, OPERAND_PLAIN, aba_sba_cba, aba_sba_cba_timing, PHI2_END_AT(3) },
     { "CBA",  1, OPERAND_PLAIN, aba_sba_cba, aba_sba_cba_timing, PHI2_END_AT(3) },
-    {0}, {0},
+    { "SBA*",  1, OPERAND_PLAIN, aba_sba_cba, aba_sba_cba_timing, PHI2_END_AT(3) },
+    { "SBA*",  1, OPERAND_PLAIN, aba_sba_cba, aba_sba_cba_timing, PHI2_END_AT(3) },
     { "NBA*", 1, OPERAND_PLAIN, nba, nba_timing, PHI2_END_AT(3) },
-    {0},
+    { "BITAB*", 1, OPERAND_PLAIN, nba, nba_timing, PHI2_END_AT(3) },
     { "TAB",  1, OPERAND_PLAIN, tab_tba, tab_tba_timing, PHI2_END_AT(3) },
     { "TBA",  1, OPERAND_PLAIN, tab_tba, tab_tba_timing, PHI2_END_AT(3) },
-    {0},
+    { "DAA*",  1, OPERAND_PLAIN, daa, daa_timing, PHI2_END_AT(3) },
     { "DAA",  1, OPERAND_PLAIN, daa, daa_timing, PHI2_END_AT(3) },
-    {0},
+    { "ABA*",  1, OPERAND_PLAIN, aba_sba_cba, aba_sba_cba_timing, PHI2_END_AT(3) },
     { "ABA",  1, OPERAND_PLAIN, aba_sba_cba, aba_sba_cba_timing, PHI2_END_AT(3) },
-    {0}, {0},
-    { "TBA*",  1, OPERAND_PLAIN, tab_tba, tab_tba_timing, PHI2_END_AT(3) }, {0},
+    { "ABA*",  1, OPERAND_PLAIN, aba_sba_cba, aba_sba_cba_timing, PHI2_END_AT(3) },
+    { "ABA*",  1, OPERAND_PLAIN, aba_sba_cba, aba_sba_cba_timing, PHI2_END_AT(3) },
+    { "TBA*",  1, OPERAND_PLAIN, tab_tba, tab_tba_timing, PHI2_END_AT(3) },
+    { "TBA*",  1, OPERAND_PLAIN, tab_tba, tab_tba_timing, PHI2_END_AT(3) },
     /* 20–2F */
     { "BRA",  2, OPERAND_RELATIVE, branch, branch_timing, PHI2_END_AT(5) },
     { "BCS*",  2, OPERAND_RELATIVE, branch, branch_timing, PHI2_END_AT(5) },
@@ -1662,32 +1680,32 @@ static const Instruction mc6800_instructions[256] = {
     {0}, {0}, {0},
     { "SWI",  1, OPERAND_PLAIN, swi, swi_timing, PHI2_END_AT(13) },
     /* 40–4F */
-    UNARY_ACC(NEGA), {0}, UNARY_ACC(COMA*), UNARY_ACC(COMA),
-    UNARY_ACC(LSRA), {0}, UNARY_ACC(RORA), UNARY_ACC(ASRA),
-    UNARY_ACC(ASLA), UNARY_ACC(ROLA), UNARY_ACC(DECA), {0},
+    UNARY_ACC(NEGA), UNARY_ACC(NEGA*), UNARY_ACC(COMA*), UNARY_ACC(COMA),
+    UNARY_ACC(LSRA), UNARY_ACC(LSRA*), UNARY_ACC(RORA), UNARY_ACC(ASRA),
+    UNARY_ACC(ASLA), UNARY_ACC(ROLA), UNARY_ACC(DECA), UNARY_ACC(DECA*),
     { "INCA", 1, OPERAND_PLAIN, inca, inca_timing, PHI2_END_AT(3) },
     UNARY_ACC(TSTA), NOP_ALIAS, UNARY_ACC(CLRA),
     /* 50–5F */
-    UNARY_ACC(NEGB), {0}, UNARY_ACC(COMB*), UNARY_ACC(COMB),
-    UNARY_ACC(LSRB), {0}, UNARY_ACC(RORB), UNARY_ACC(ASRB),
-    UNARY_ACC(ASLB), UNARY_ACC(ROLB), UNARY_ACC(DECB), {0},
+    UNARY_ACC(NEGB), UNARY_ACC(NEGB*), UNARY_ACC(COMB*), UNARY_ACC(COMB),
+    UNARY_ACC(LSRB), UNARY_ACC(LSRB*), UNARY_ACC(RORB), UNARY_ACC(ASRB),
+    UNARY_ACC(ASLB), UNARY_ACC(ROLB), UNARY_ACC(DECB), UNARY_ACC(DECB*),
     UNARY_ACC(INCB), UNARY_ACC(TSTB), NOP_ALIAS, UNARY_ACC(CLRB),
     /* 60–6F */
     UNARY_IDX(NEG), UNARY_IDX(NEG*), UNARY_IDX(COM*), UNARY_IDX(COM),
     UNARY_IDX(LSR), UNARY_IDX(LSR*), UNARY_IDX(ROR), UNARY_IDX(ASR),
-    UNARY_IDX(ASL), UNARY_IDX(ROL), UNARY_IDX(DEC), {0},
+    UNARY_IDX(ASL), UNARY_IDX(ROL), UNARY_IDX(DEC), UNARY_IDX(DEC*),
     UNARY_IDX(INC), UNARY_IDX(TST),
     { "JMP",  2, OPERAND_INDEXED, jmp_idx, jmp_idx_timing, PHI2_END_AT(5) },
     UNARY_IDX(CLR),
     /* 70–7F */
     UNARY_EXT(NEG), UNARY_EXT(NEG*), UNARY_EXT(COM*), UNARY_EXT(COM),
     UNARY_EXT(LSR), UNARY_EXT(LSR*), UNARY_EXT(ROR), UNARY_EXT(ASR),
-    UNARY_EXT(ASL), UNARY_EXT(ROL), UNARY_EXT(DEC), {0},
+    UNARY_EXT(ASL), UNARY_EXT(ROL), UNARY_EXT(DEC), UNARY_EXT(DEC*),
     UNARY_EXT(INC), UNARY_EXT(TST),
     { "JMP",  3, OPERAND_PLAIN, jmp_ext, jmp_ext_timing, PHI2_END_AT(4) },
     UNARY_EXT(CLR),
     /* 80–8F */
-    ALU_IMM(SUBA), ALU_IMM(CMPA), ALU_IMM(SBCA), {0},
+    ALU_IMM(SUBA), ALU_IMM(CMPA), ALU_IMM(SBCA), ALU_IMM(SUBA*),
     ALU_IMM(ANDA), ALU_IMM(BITA), ALU_IMM(LDAA),
     { "STAA*", 3, OPERAND_STORE_IMMEDIATE, st_imm, st_imm_timing, PHI2_END_AT(4) },
     ALU_IMM(EORA), ALU_IMM(ADCA), ALU_IMM(ORAA), ALU_IMM(ADDA),
@@ -1696,7 +1714,7 @@ static const Instruction mc6800_instructions[256] = {
     { "LDS",  3, OPERAND_IMMEDIATE, lds_imm, lds_imm_timing, PHI2_END_AT(4) },
     { "STS*",  4, OPERAND_STORE_IMMEDIATE, st16_imm, st16_imm_timing, PHI2_END_AT(5) },
     /* 90–9F */
-    ALU_DIR(SUBA), ALU_DIR(CMPA), ALU_DIR(SBCA), {0},
+    ALU_DIR(SUBA), ALU_DIR(CMPA), ALU_DIR(SBCA), ALU_DIR(SUBA*),
     ALU_DIR(ANDA), ALU_DIR(BITA), ALU_DIR(LDAA),
     { "STAA", 2, OPERAND_PLAIN, st_dir, st_dir_timing, PHI2_END_AT(5) },
     ALU_DIR(EORA), ALU_DIR(ADCA), ALU_DIR(ORAA), ALU_DIR(ADDA),
@@ -1705,7 +1723,7 @@ static const Instruction mc6800_instructions[256] = {
     { "LDS",  2, OPERAND_PLAIN, ld16_dir, ld16_dir_timing, PHI2_END_AT(5) },
     { "STS",  2, OPERAND_PLAIN, st16_dir, st16_dir_timing, PHI2_END_AT(6) },
     /* A0–AF */
-    ALU_IDX(SUBA), ALU_IDX(CMPA), ALU_IDX(SBCA), {0},
+    ALU_IDX(SUBA), ALU_IDX(CMPA), ALU_IDX(SBCA), ALU_IDX(SUBA*),
     ALU_IDX(ANDA), ALU_IDX(BITA), ALU_IDX(LDAA),
     { "STAA", 2, OPERAND_INDEXED, st_idx, st_idx_timing, PHI2_END_AT(7) },
     ALU_IDX(EORA), ALU_IDX(ADCA), ALU_IDX(ORAA), ALU_IDX(ADDA),
@@ -1714,7 +1732,7 @@ static const Instruction mc6800_instructions[256] = {
     { "LDS",  2, OPERAND_INDEXED, ld16_idx, ld16_idx_timing, PHI2_END_AT(7) },
     { "STS",  2, OPERAND_INDEXED, st16_idx, st16_idx_timing, PHI2_END_AT(8) },
     /* B0–BF */
-    ALU_EXT(SUBA), ALU_EXT(CMPA), ALU_EXT(SBCA), {0},
+    ALU_EXT(SUBA), ALU_EXT(CMPA), ALU_EXT(SBCA), ALU_EXT(SUBA*),
     ALU_EXT(ANDA), ALU_EXT(BITA), ALU_EXT(LDAA),
     { "STAA", 3, OPERAND_PLAIN, st_ext, st_ext_timing, PHI2_END_AT(6) },
     ALU_EXT(EORA), ALU_EXT(ADCA), ALU_EXT(ORAA), ALU_EXT(ADDA),
@@ -1723,7 +1741,7 @@ static const Instruction mc6800_instructions[256] = {
     { "LDS",  3, OPERAND_PLAIN, ld16_ext, ld16_ext_timing, PHI2_END_AT(6) },
     { "STS",  3, OPERAND_PLAIN, st16_ext, st16_ext_timing, PHI2_END_AT(7) },
     /* C0–CF */
-    ALU_IMM(SUBB), ALU_IMM(CMPB), ALU_IMM(SBCB), {0},
+    ALU_IMM(SUBB), ALU_IMM(CMPB), ALU_IMM(SBCB), ALU_IMM(SUBB*),
     ALU_IMM(ANDB), ALU_IMM(BITB), ALU_IMM(LDAB),
     { "STAB*", 3, OPERAND_STORE_IMMEDIATE, st_imm, st_imm_timing, PHI2_END_AT(4) },
     ALU_IMM(EORB), ALU_IMM(ADCB), ALU_IMM(ORAB), ALU_IMM(ADDB),
@@ -1732,7 +1750,7 @@ static const Instruction mc6800_instructions[256] = {
     { "LDX",  3, OPERAND_IMMEDIATE, ldx_imm, ldx_imm_timing, PHI2_END_AT(4) },
     { "STX*",  4, OPERAND_STORE_IMMEDIATE, st16_imm, st16_imm_timing, PHI2_END_AT(5) },
     /* D0–DF */
-    ALU_DIR(SUBB), ALU_DIR(CMPB), ALU_DIR(SBCB), {0},
+    ALU_DIR(SUBB), ALU_DIR(CMPB), ALU_DIR(SBCB), ALU_DIR(SUBB*),
     ALU_DIR(ANDB), ALU_DIR(BITB), ALU_DIR(LDAB),
     { "STAB", 2, OPERAND_PLAIN, st_dir, st_dir_timing, PHI2_END_AT(5) },
     ALU_DIR(EORB), ALU_DIR(ADCB), ALU_DIR(ORAB), ALU_DIR(ADDB),
@@ -1740,7 +1758,7 @@ static const Instruction mc6800_instructions[256] = {
     { "LDX",  2, OPERAND_PLAIN, ld16_dir, ld16_dir_timing, PHI2_END_AT(5) },
     { "STX",  2, OPERAND_PLAIN, st16_dir, st16_dir_timing, PHI2_END_AT(6) },
     /* E0–EF */
-    ALU_IDX(SUBB), ALU_IDX(CMPB), ALU_IDX(SBCB), {0},
+    ALU_IDX(SUBB), ALU_IDX(CMPB), ALU_IDX(SBCB), ALU_IDX(SUBB*),
     ALU_IDX(ANDB), ALU_IDX(BITB), ALU_IDX(LDAB),
     { "STAB", 2, OPERAND_INDEXED, st_idx, st_idx_timing, PHI2_END_AT(7) },
     ALU_IDX(EORB), ALU_IDX(ADCB), ALU_IDX(ORAB), ALU_IDX(ADDB),
@@ -1749,7 +1767,7 @@ static const Instruction mc6800_instructions[256] = {
     { "LDX",  2, OPERAND_INDEXED, ld16_idx, ld16_idx_timing, PHI2_END_AT(7) },
     { "STX",  2, OPERAND_INDEXED, st16_idx, st16_idx_timing, PHI2_END_AT(8) },
     /* F0–FF */
-    ALU_EXT(SUBB), ALU_EXT(CMPB), ALU_EXT(SBCB), {0},
+    ALU_EXT(SUBB), ALU_EXT(CMPB), ALU_EXT(SBCB), ALU_EXT(SUBB*),
     ALU_EXT(ANDB), ALU_EXT(BITB), ALU_EXT(LDAB),
     { "STAB", 3, OPERAND_PLAIN, st_ext, st_ext_timing, PHI2_END_AT(6) },
     ALU_EXT(EORB), ALU_EXT(ADCB), ALU_EXT(ORAB), ALU_EXT(ADDB),
