@@ -2509,6 +2509,7 @@ int main(int argc, char **argv)
     Machine m = {0};
     Acia *a = &m.acia;
     m.pia_base = 65536;
+    bool local_echo = false;
     enum { AUTO, ACIA, PIA } console = AUTO;
     a->cpu_hz = 1000000;
     a->clock_hz = 153600;
@@ -2545,13 +2546,15 @@ int main(int argc, char **argv)
             console = ACIA;
         else if (!strcmp(argv[1], "--console=pia"))
             console = PIA;
+        else if (!strcmp(argv[1], "--local-echo"))
+            local_echo = true;
         else if (!trace_mode(argv[1], &m.trace.mode))
             break;
         argv++;
         argc--;
     }
     if (argc != 2 || argv[1][0] == '-') {
-        fprintf(stderr, "usage: sim6800z [--cpu-clock=Hz] [--acia-base=addr] [--acia-clock=Hz] [--pia-base=addr] [--console=acia|pia] [--cpu=mc6800|mb8861] [--level=1|2|3|4] [--trace=insn|events|phases|none] ROM.bin|ROM.s19\n");
+        fprintf(stderr, "usage: sim6800z [--cpu-clock=Hz] [--acia-base=addr] [--acia-clock=Hz] [--pia-base=addr] [--console=acia|pia] [--local-echo] [--cpu=mc6800|mb8861] [--level=1|2|3|4] [--trace=insn|events|phases|none] ROM.bin|ROM.s19\n");
         return 1;
     }
     memcpy(instructions, model, sizeof instructions);
@@ -2581,7 +2584,7 @@ int main(int argc, char **argv)
     if (a->enabled)
         a->page[a->base >> 8] = a->page[(a->base + 1) >> 8] = true;
     if (a->enabled || have_pia) {
-        if (!open_tty()) {
+        if (!open_tty(local_echo)) {
             perror("stdin");
             return 1;
         }

@@ -28,7 +28,7 @@ static void restore_tty(void)
     tcsetattr(STDIN_FILENO, TCSANOW, &saved_tty);
 }
 
-static bool open_tty(void)
+static bool open_tty(bool local_echo)
 {
     struct stat st;
     regular_input = fstat(STDIN_FILENO, &st) == 0 && S_ISREG(st.st_mode);
@@ -38,6 +38,8 @@ static bool open_tty(void)
         return false;
     struct termios tty = saved_tty;
     tty.c_lflag &= ~(ICANON | ECHO);
+    if (local_echo)
+        tty.c_lflag |= ECHO;
     tty.c_iflag &= ~(ICRNL | INLCR | IGNCR | IXON | IXOFF | ISTRIP);
     tty.c_cc[VMIN] = 1;
     tty.c_cc[VTIME] = 0;
