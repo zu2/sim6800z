@@ -1480,6 +1480,30 @@ static void rts(Machine *m, Slot *s, unsigned phase)
     }
 }
 
+static void rts_38(Machine *m, Slot *s, unsigned phase)
+{
+    Registers *r = &m->cpu.r;
+    switch (phase) {
+    case PHI2_END_AT(2):
+        (void)bus_read8(m, r->pc);
+        break;
+    case PHI2_END_AT(3):
+        (void)bus_read8(m, r->sp);
+        r->sp++;
+        break;
+    case PHI2_END_AT(4):
+        s->address = (uint16_t)bus_read8(m, r->sp) << 8;
+        break;
+    case PHI2_END_AT(5):
+        s->address |= bus_read8(m, (uint16_t)(r->sp + 1));
+        request_fetch(&m->cpu, s->address);
+        s->active = false;
+        break;
+    default:
+        assert(0);
+    }
+}
+
 static void rti(Machine *m, Slot *s, unsigned phase)
 {
     Registers *r = &m->cpu.r;
@@ -1515,6 +1539,46 @@ static void rti(Machine *m, Slot *s, unsigned phase)
         break;
     case PHI2_END_AT(10):
         s->address |= bus_read8(m, r->sp);
+        request_fetch(&m->cpu, s->address);
+        s->active = false;
+        break;
+    default:
+        assert(0);
+    }
+}
+
+static void rti_3a(Machine *m, Slot *s, unsigned phase)
+{
+    Registers *r = &m->cpu.r;
+    switch (phase) {
+    case PHI2_END_AT(2):
+        (void)bus_read8(m, r->pc);
+        break;
+    case PHI2_END_AT(3):
+        (void)bus_read8(m, r->sp);
+        r->sp++;
+        break;
+    case PHI2_END_AT(4):
+        (void)bus_read8(m, r->sp);
+        break;
+    case PHI2_END_AT(5):
+        r->b = bus_read8(m, (uint16_t)(r->sp + 1));
+        break;
+    case PHI2_END_AT(6):
+        r->a = bus_read8(m, (uint16_t)(r->sp + 2));
+        break;
+    case PHI2_END_AT(7):
+        r->ix = (r->ix & 0x00ff) |
+                ((uint16_t)bus_read8(m, (uint16_t)(r->sp + 3)) << 8);
+        break;
+    case PHI2_END_AT(8):
+        r->ix = (r->ix & 0xff00) | bus_read8(m, (uint16_t)(r->sp + 4));
+        break;
+    case PHI2_END_AT(9):
+        s->address = (uint16_t)bus_read8(m, (uint16_t)(r->sp + 5)) << 8;
+        break;
+    case PHI2_END_AT(10):
+        s->address |= bus_read8(m, (uint16_t)(r->sp + 6));
         request_fetch(&m->cpu, s->address);
         s->active = false;
         break;
@@ -1673,9 +1737,9 @@ static const Instruction mc6800_instructions[256] = {
     { "TXS",  1, OPERAND_PLAIN, tsx_txs, tsx_txs_timing, PHI2_END_AT(5) },
     { "PSHA", 1, OPERAND_PLAIN, push_acc, push_acc_timing, PHI2_END_AT(5) },
     { "PSHB", 1, OPERAND_PLAIN, push_acc, push_acc_timing, PHI2_END_AT(5) },
-    {0},
+    { "RTS*", 1, OPERAND_PLAIN, rts_38, rts_38_timing, PHI2_END_AT(6) },
     { "RTS",  1, OPERAND_PLAIN, rts, rts_timing, PHI2_END_AT(6) },
-    {0},
+    { "RTI*", 1, OPERAND_PLAIN, rti_3a, rti_3a_timing, PHI2_END_AT(11) },
     { "RTI",  1, OPERAND_PLAIN, rti, rti_timing, PHI2_END_AT(11) },
     {0}, {0}, {0},
     { "SWI",  1, OPERAND_PLAIN, swi, swi_timing, PHI2_END_AT(13) },
