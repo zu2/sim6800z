@@ -66,7 +66,7 @@ typedef struct {
     Registers insn;
     uint16_t insn_addr;
     bool insn_pending;
-    bool byte_unknown;
+    unsigned unknown_bytes;
 } Trace;
 
 struct Machine {
@@ -368,6 +368,50 @@ static void unary_alu(Slot *s, uint8_t value, uint8_t cc)
     s->alu.flags = nz(result) | flags;
 }
 
+static void trace_store_byte(Machine *m, Slot *s, uint16_t address)
+{
+    if (m->trace.mode != TRACE_INSN)
+        return;
+    if (!peek8(m, address, &s->bytes[s->size]))
+        m->trace.unknown_bytes |= 1u << s->size;
+    s->size++;
+}
+
+static uint16_t *word_register(Machine *m, Slot *s)
+{
+    return (s->bytes[0] & 0x40) ? &m->cpu.r.ix : &m->cpu.r.sp;
+}
+
+static void load_word_high(Machine *m, Slot *s)
+{
+    uint16_t *reg = word_register(m, s);
+    uint8_t high = bus_read8(m, s->address);
+    *reg = (*reg & 0x00ff) | ((uint16_t)high << 8);
+    s->alu.flags = nz(high);
+}
+
+static void load_word_low(Machine *m, Slot *s)
+{
+    uint16_t *reg = word_register(m, s);
+    s->alu.value = bus_read8(m, (uint16_t)(s->address + 1));
+    *reg = (*reg & 0xff00) | s->alu.value;
+}
+
+static void store_word_high(Machine *m, Slot *s)
+{
+    uint16_t value = *word_register(m, s);
+    bus_write8(m, s->address, (uint8_t)(value >> 8));
+    s->alu.flags = nz((uint8_t)(value >> 8));
+    s->alu.value = (uint8_t)value;
+}
+
+static void finish_word_flags(Machine *m, Slot *s)
+{
+    if (s->alu.value != 0)
+        write_ccr(m, Z, 0);
+    s->active = false;
+}
+
 /* Half-cycle offsets from the opcode fetch, at the end of cycle 1. */
 #define PHI1_AT(cycle) (2 * (cycle) - 3)
 #define PHI2_END_AT(cycle) (2 * (cycle) - 2)
@@ -581,10 +625,7 @@ static void st_imm(Machine *m, Slot *s, unsigned phase)
         s->address = (uint16_t)(r->pc + 1);
         break;
     case PHI2_END_AT(3):
-        if (m->trace.mode == TRACE_INSN) {
-            m->trace.byte_unknown = !peek8(m, s->address, &s->bytes[2]);
-            s->size = 3;
-        }
+        trace_store_byte(m, s, s->address);
         store_accumulator(m, s);
         request_fetch(&m->cpu, (uint16_t)(s->address + 1));
         break;
@@ -657,6 +698,196 @@ static void st_ext(Machine *m, Slot *s, unsigned phase)
     case PHI1_AT(6):
         write_ccr(m, N | Z | V, nz(s->alu.value));
         s->active = false;
+        break;
+    default:
+        assert(0);
+    }
+}
+
+static void ld16_dir(Machine *m, Slot *s, unsigned phase)
+{
+    Registers *r = &m->cpu.r;
+    switch (phase) {
+    case PHI2_END_AT(2):
+        s->address = fetch_operand(m, s, r->pc);
+        r->pc++;
+        break;
+    case PHI2_END_AT(3):
+        load_word_high(m, s);
+        break;
+    case PHI2_END_AT(4):
+        load_word_low(m, s);
+        request_fetch(&m->cpu, r->pc);
+        break;
+    case PHI1_AT(5):
+        write_ccr(m, N | Z | V, s->alu.flags);
+        break;
+    case PHI1_AT(6):
+        finish_word_flags(m, s);
+        break;
+    default:
+        assert(0);
+    }
+}
+
+static void ld16_idx(Machine *m, Slot *s, unsigned phase)
+{
+    Registers *r = &m->cpu.r;
+    switch (phase) {
+    case PHI2_END_AT(2):
+        s->address = (uint16_t)(r->ix + fetch_operand(m, s, r->pc));
+        r->pc++;
+        break;
+    case PHI2_END_AT(5):
+        load_word_high(m, s);
+        break;
+    case PHI2_END_AT(6):
+        load_word_low(m, s);
+        request_fetch(&m->cpu, r->pc);
+        break;
+    case PHI1_AT(7):
+        write_ccr(m, N | Z | V, s->alu.flags);
+        break;
+    case PHI1_AT(8):
+        finish_word_flags(m, s);
+        break;
+    default:
+        assert(0);
+    }
+}
+
+static void ld16_ext(Machine *m, Slot *s, unsigned phase)
+{
+    Registers *r = &m->cpu.r;
+    switch (phase) {
+    case PHI2_END_AT(2):
+        s->address = (uint16_t)fetch_operand(m, s, r->pc) << 8;
+        break;
+    case PHI2_END_AT(3):
+        s->address |= fetch_operand(m, s, (uint16_t)(r->pc + 1));
+        r->pc += 2;
+        break;
+    case PHI2_END_AT(4):
+        load_word_high(m, s);
+        break;
+    case PHI2_END_AT(5):
+        load_word_low(m, s);
+        request_fetch(&m->cpu, r->pc);
+        break;
+    case PHI1_AT(6):
+        write_ccr(m, N | Z | V, s->alu.flags);
+        break;
+    case PHI1_AT(7):
+        finish_word_flags(m, s);
+        break;
+    default:
+        assert(0);
+    }
+}
+
+static void st16_imm(Machine *m, Slot *s, unsigned phase)
+{
+    Registers *r = &m->cpu.r;
+    switch (phase) {
+    case PHI2_END_AT(2):
+        fetch_operand(m, s, r->pc);
+        s->address = (uint16_t)(r->pc + 1);
+        break;
+    case PHI2_END_AT(3):
+        trace_store_byte(m, s, s->address);
+        store_word_high(m, s);
+        break;
+    case PHI1_AT(4):
+        write_ccr(m, N | Z | V, s->alu.flags);
+        break;
+    case PHI2_END_AT(4):
+        trace_store_byte(m, s, (uint16_t)(s->address + 1));
+        bus_write8(m, (uint16_t)(s->address + 1), s->alu.value);
+        request_fetch(&m->cpu, (uint16_t)(s->address + 2));
+        break;
+    case PHI1_AT(5):
+        finish_word_flags(m, s);
+        break;
+    default:
+        assert(0);
+    }
+}
+
+static void st16_dir(Machine *m, Slot *s, unsigned phase)
+{
+    Registers *r = &m->cpu.r;
+    switch (phase) {
+    case PHI2_END_AT(2):
+        s->address = fetch_operand(m, s, r->pc);
+        r->pc++;
+        break;
+    case PHI2_END_AT(4):
+        store_word_high(m, s);
+        break;
+    case PHI1_AT(5):
+        write_ccr(m, N | Z | V, s->alu.flags);
+        break;
+    case PHI2_END_AT(5):
+        bus_write8(m, (uint16_t)(s->address + 1), s->alu.value);
+        request_fetch(&m->cpu, r->pc);
+        break;
+    case PHI1_AT(6):
+        finish_word_flags(m, s);
+        break;
+    default:
+        assert(0);
+    }
+}
+
+static void st16_idx(Machine *m, Slot *s, unsigned phase)
+{
+    Registers *r = &m->cpu.r;
+    switch (phase) {
+    case PHI2_END_AT(2):
+        s->address = (uint16_t)(r->ix + fetch_operand(m, s, r->pc));
+        r->pc++;
+        break;
+    case PHI2_END_AT(6):
+        store_word_high(m, s);
+        break;
+    case PHI1_AT(7):
+        write_ccr(m, N | Z | V, s->alu.flags);
+        break;
+    case PHI2_END_AT(7):
+        bus_write8(m, (uint16_t)(s->address + 1), s->alu.value);
+        request_fetch(&m->cpu, r->pc);
+        break;
+    case PHI1_AT(8):
+        finish_word_flags(m, s);
+        break;
+    default:
+        assert(0);
+    }
+}
+
+static void st16_ext(Machine *m, Slot *s, unsigned phase)
+{
+    Registers *r = &m->cpu.r;
+    switch (phase) {
+    case PHI2_END_AT(2):
+        s->address = (uint16_t)fetch_operand(m, s, r->pc) << 8;
+        break;
+    case PHI2_END_AT(3):
+        s->address |= fetch_operand(m, s, (uint16_t)(r->pc + 1));
+        r->pc += 2;
+        break;
+    case PHI2_END_AT(5):
+        store_word_high(m, s);
+        break;
+    case PHI1_AT(6):
+        write_ccr(m, N | Z | V, s->alu.flags);
+        break;
+    case PHI2_END_AT(6):
+        bus_write8(m, (uint16_t)(s->address + 1), s->alu.value);
+        request_fetch(&m->cpu, r->pc);
+        break;
+    case PHI1_AT(7):
+        finish_word_flags(m, s);
         break;
     default:
         assert(0);
@@ -1160,49 +1391,63 @@ static const Instruction mc6800_instructions[256] = {
     ALU_IMM(ANDA), ALU_IMM(BITA), ALU_IMM(LDAA),
     { "STAA", 3, OPERAND_STORE_IMMEDIATE, st_imm, st_imm_timing, PHI2_END_AT(4) },
     ALU_IMM(EORA), ALU_IMM(ADCA), ALU_IMM(ORAA), ALU_IMM(ADDA),
-    {0}, {0}, { "LDS",  3, OPERAND_IMMEDIATE, lds_imm, lds_imm_timing, PHI2_END_AT(4) }, {0},
+    {0}, {0}, { "LDS",  3, OPERAND_IMMEDIATE, lds_imm, lds_imm_timing, PHI2_END_AT(4) },
+    { "STS",  4, OPERAND_STORE_IMMEDIATE, st16_imm, st16_imm_timing, PHI2_END_AT(5) },
     /* 90–9F */
     ALU_DIR(SUBA), ALU_DIR(CMPA), ALU_DIR(SBCA), {0},
     ALU_DIR(ANDA), ALU_DIR(BITA), ALU_DIR(LDAA),
     { "STAA", 2, OPERAND_PLAIN, st_dir, st_dir_timing, PHI2_END_AT(5) },
     ALU_DIR(EORA), ALU_DIR(ADCA), ALU_DIR(ORAA), ALU_DIR(ADDA),
-    {0}, {0}, {0}, {0},
+    {0}, {0},
+    { "LDS",  2, OPERAND_PLAIN, ld16_dir, ld16_dir_timing, PHI2_END_AT(5) },
+    { "STS",  2, OPERAND_PLAIN, st16_dir, st16_dir_timing, PHI2_END_AT(6) },
     /* A0–AF */
     ALU_IDX(SUBA), ALU_IDX(CMPA), ALU_IDX(SBCA), {0},
     ALU_IDX(ANDA), ALU_IDX(BITA), ALU_IDX(LDAA),
     { "STAA", 2, OPERAND_INDEXED, st_idx, st_idx_timing, PHI2_END_AT(7) },
     ALU_IDX(EORA), ALU_IDX(ADCA), ALU_IDX(ORAA), ALU_IDX(ADDA),
-    {0}, {0}, {0}, {0},
+    {0}, {0},
+    { "LDS",  2, OPERAND_INDEXED, ld16_idx, ld16_idx_timing, PHI2_END_AT(7) },
+    { "STS",  2, OPERAND_INDEXED, st16_idx, st16_idx_timing, PHI2_END_AT(8) },
     /* B0–BF */
     ALU_EXT(SUBA), ALU_EXT(CMPA), ALU_EXT(SBCA), {0},
     ALU_EXT(ANDA), ALU_EXT(BITA), ALU_EXT(LDAA),
     { "STAA", 3, OPERAND_PLAIN, st_ext, st_ext_timing, PHI2_END_AT(6) },
     ALU_EXT(EORA), ALU_EXT(ADCA), ALU_EXT(ORAA), ALU_EXT(ADDA),
-    {0}, { "JSR",  3, OPERAND_PLAIN, jsr_ext, jsr_ext_timing, PHI2_END_AT(10) }, {0}, {0},
+    {0}, { "JSR",  3, OPERAND_PLAIN, jsr_ext, jsr_ext_timing, PHI2_END_AT(10) },
+    { "LDS",  3, OPERAND_PLAIN, ld16_ext, ld16_ext_timing, PHI2_END_AT(6) },
+    { "STS",  3, OPERAND_PLAIN, st16_ext, st16_ext_timing, PHI2_END_AT(7) },
     /* C0–CF */
     ALU_IMM(SUBB), ALU_IMM(CMPB), ALU_IMM(SBCB), {0},
     ALU_IMM(ANDB), ALU_IMM(BITB), ALU_IMM(LDAB),
     { "STAB", 3, OPERAND_STORE_IMMEDIATE, st_imm, st_imm_timing, PHI2_END_AT(4) },
     ALU_IMM(EORB), ALU_IMM(ADCB), ALU_IMM(ORAB), ALU_IMM(ADDB),
-    {0}, {0}, { "LDX",  3, OPERAND_IMMEDIATE, ldx_imm, ldx_imm_timing, PHI2_END_AT(4) }, {0},
+    {0}, {0}, { "LDX",  3, OPERAND_IMMEDIATE, ldx_imm, ldx_imm_timing, PHI2_END_AT(4) },
+    { "STX",  4, OPERAND_STORE_IMMEDIATE, st16_imm, st16_imm_timing, PHI2_END_AT(5) },
     /* D0–DF */
     ALU_DIR(SUBB), ALU_DIR(CMPB), ALU_DIR(SBCB), {0},
     ALU_DIR(ANDB), ALU_DIR(BITB), ALU_DIR(LDAB),
     { "STAB", 2, OPERAND_PLAIN, st_dir, st_dir_timing, PHI2_END_AT(5) },
     ALU_DIR(EORB), ALU_DIR(ADCB), ALU_DIR(ORAB), ALU_DIR(ADDB),
-    {0}, {0}, {0}, {0},
+    {0}, {0},
+    { "LDX",  2, OPERAND_PLAIN, ld16_dir, ld16_dir_timing, PHI2_END_AT(5) },
+    { "STX",  2, OPERAND_PLAIN, st16_dir, st16_dir_timing, PHI2_END_AT(6) },
     /* E0–EF */
     ALU_IDX(SUBB), ALU_IDX(CMPB), ALU_IDX(SBCB), {0},
     ALU_IDX(ANDB), ALU_IDX(BITB), ALU_IDX(LDAB),
     { "STAB", 2, OPERAND_INDEXED, st_idx, st_idx_timing, PHI2_END_AT(7) },
     ALU_IDX(EORB), ALU_IDX(ADCB), ALU_IDX(ORAB), ALU_IDX(ADDB),
-    {0}, {0}, {0}, {0},
+    {0}, {0},
+    { "LDX",  2, OPERAND_INDEXED, ld16_idx, ld16_idx_timing, PHI2_END_AT(7) },
+    { "STX",  2, OPERAND_INDEXED, st16_idx, st16_idx_timing, PHI2_END_AT(8) },
     /* F0–FF */
     ALU_EXT(SUBB), ALU_EXT(CMPB), ALU_EXT(SBCB), {0},
     ALU_EXT(ANDB), ALU_EXT(BITB), ALU_EXT(LDAB),
     { "STAB", 3, OPERAND_PLAIN, st_ext, st_ext_timing, PHI2_END_AT(6) },
     ALU_EXT(EORB), ALU_EXT(ADCB), ALU_EXT(ORAB), ALU_EXT(ADDB),
-    {0}, {0}, {0}, {0},
+    {0}, {0},
+    { "LDX",  3, OPERAND_PLAIN, ld16_ext, ld16_ext_timing, PHI2_END_AT(6) },
+    { "STX",  3, OPERAND_PLAIN, st16_ext, st16_ext_timing, PHI2_END_AT(7) },
 };
 
 static const Instruction mb8861_instructions[256] = {
@@ -1283,49 +1528,63 @@ static const Instruction mb8861_instructions[256] = {
     ALU_IMM(ANDA), ALU_IMM(BITA), ALU_IMM(LDAA),
     { "STAA", 3, OPERAND_STORE_IMMEDIATE, st_imm, st_imm_timing, PHI2_END_AT(4) },
     ALU_IMM(EORA), ALU_IMM(ADCA), ALU_IMM(ORAA), ALU_IMM(ADDA),
-    {0}, {0}, { "LDS",  3, OPERAND_IMMEDIATE, lds_imm, lds_imm_timing, PHI2_END_AT(4) }, {0},
+    {0}, {0}, { "LDS",  3, OPERAND_IMMEDIATE, lds_imm, lds_imm_timing, PHI2_END_AT(4) },
+    { "STS",  4, OPERAND_STORE_IMMEDIATE, st16_imm, st16_imm_timing, PHI2_END_AT(5) },
     /* 90–9F */
     ALU_DIR(SUBA), ALU_DIR(CMPA), ALU_DIR(SBCA), {0},
     ALU_DIR(ANDA), ALU_DIR(BITA), ALU_DIR(LDAA),
     { "STAA", 2, OPERAND_PLAIN, st_dir, st_dir_timing, PHI2_END_AT(5) },
     ALU_DIR(EORA), ALU_DIR(ADCA), ALU_DIR(ORAA), ALU_DIR(ADDA),
-    {0}, {0}, {0}, {0},
+    {0}, {0},
+    { "LDS",  2, OPERAND_PLAIN, ld16_dir, ld16_dir_timing, PHI2_END_AT(5) },
+    { "STS",  2, OPERAND_PLAIN, st16_dir, st16_dir_timing, PHI2_END_AT(6) },
     /* A0–AF */
     ALU_IDX(SUBA), ALU_IDX(CMPA), ALU_IDX(SBCA), {0},
     ALU_IDX(ANDA), ALU_IDX(BITA), ALU_IDX(LDAA),
     { "STAA", 2, OPERAND_INDEXED, st_idx, st_idx_timing, PHI2_END_AT(7) },
     ALU_IDX(EORA), ALU_IDX(ADCA), ALU_IDX(ORAA), ALU_IDX(ADDA),
-    {0}, {0}, {0}, {0},
+    {0}, {0},
+    { "LDS",  2, OPERAND_INDEXED, ld16_idx, ld16_idx_timing, PHI2_END_AT(7) },
+    { "STS",  2, OPERAND_INDEXED, st16_idx, st16_idx_timing, PHI2_END_AT(8) },
     /* B0–BF */
     ALU_EXT(SUBA), ALU_EXT(CMPA), ALU_EXT(SBCA), {0},
     ALU_EXT(ANDA), ALU_EXT(BITA), ALU_EXT(LDAA),
     { "STAA", 3, OPERAND_PLAIN, st_ext, st_ext_timing, PHI2_END_AT(6) },
     ALU_EXT(EORA), ALU_EXT(ADCA), ALU_EXT(ORAA), ALU_EXT(ADDA),
-    {0}, { "JSR",  3, OPERAND_PLAIN, jsr_ext, jsr_ext_timing, PHI2_END_AT(10) }, {0}, {0},
+    {0}, { "JSR",  3, OPERAND_PLAIN, jsr_ext, jsr_ext_timing, PHI2_END_AT(10) },
+    { "LDS",  3, OPERAND_PLAIN, ld16_ext, ld16_ext_timing, PHI2_END_AT(6) },
+    { "STS",  3, OPERAND_PLAIN, st16_ext, st16_ext_timing, PHI2_END_AT(7) },
     /* C0–CF */
     ALU_IMM(SUBB), ALU_IMM(CMPB), ALU_IMM(SBCB), {0},
     ALU_IMM(ANDB), ALU_IMM(BITB), ALU_IMM(LDAB),
     { "STAB", 3, OPERAND_STORE_IMMEDIATE, st_imm, st_imm_timing, PHI2_END_AT(4) },
     ALU_IMM(EORB), ALU_IMM(ADCB), ALU_IMM(ORAB), ALU_IMM(ADDB),
-    {0}, {0}, { "LDX",  3, OPERAND_IMMEDIATE, ldx_imm, ldx_imm_timing, PHI2_END_AT(4) }, {0},
+    {0}, {0}, { "LDX",  3, OPERAND_IMMEDIATE, ldx_imm, ldx_imm_timing, PHI2_END_AT(4) },
+    { "STX",  4, OPERAND_STORE_IMMEDIATE, st16_imm, st16_imm_timing, PHI2_END_AT(5) },
     /* D0–DF */
     ALU_DIR(SUBB), ALU_DIR(CMPB), ALU_DIR(SBCB), {0},
     ALU_DIR(ANDB), ALU_DIR(BITB), ALU_DIR(LDAB),
     { "STAB", 2, OPERAND_PLAIN, st_dir, st_dir_timing, PHI2_END_AT(5) },
     ALU_DIR(EORB), ALU_DIR(ADCB), ALU_DIR(ORAB), ALU_DIR(ADDB),
-    {0}, {0}, {0}, {0},
+    {0}, {0},
+    { "LDX",  2, OPERAND_PLAIN, ld16_dir, ld16_dir_timing, PHI2_END_AT(5) },
+    { "STX",  2, OPERAND_PLAIN, st16_dir, st16_dir_timing, PHI2_END_AT(6) },
     /* E0–EF */
     ALU_IDX(SUBB), ALU_IDX(CMPB), ALU_IDX(SBCB), {0},
     ALU_IDX(ANDB), ALU_IDX(BITB), ALU_IDX(LDAB),
     { "STAB", 2, OPERAND_INDEXED, st_idx, st_idx_timing, PHI2_END_AT(7) },
     ALU_IDX(EORB), ALU_IDX(ADCB), ALU_IDX(ORAB), ALU_IDX(ADDB),
-    {0}, {0}, {0}, {0},
+    {0}, {0},
+    { "LDX",  2, OPERAND_INDEXED, ld16_idx, ld16_idx_timing, PHI2_END_AT(7) },
+    { "STX",  2, OPERAND_INDEXED, st16_idx, st16_idx_timing, PHI2_END_AT(8) },
     /* F0–FF */
     ALU_EXT(SUBB), ALU_EXT(CMPB), ALU_EXT(SBCB), {0},
     ALU_EXT(ANDB), ALU_EXT(BITB), ALU_EXT(LDAB),
     { "STAB", 3, OPERAND_PLAIN, st_ext, st_ext_timing, PHI2_END_AT(6) },
     ALU_EXT(EORB), ALU_EXT(ADCB), ALU_EXT(ORAB), ALU_EXT(ADDB),
-    {0}, {0}, {0}, {0},
+    {0}, {0},
+    { "LDX",  3, OPERAND_PLAIN, ld16_ext, ld16_ext_timing, PHI2_END_AT(6) },
+    { "STX",  3, OPERAND_PLAIN, st16_ext, st16_ext_timing, PHI2_END_AT(7) },
 };
 
 static PhasePlan *phase_plan(Cpu *c, unsigned tick)
@@ -1401,7 +1660,7 @@ static void trace_instruction(Machine *m, const Slot *s)
     format_ccr(flags, r->cc);
     printf("%04X  ", (unsigned)t->insn_addr);
     for (unsigned i = 0; i < sizeof s->bytes; i++) {
-        if (t->byte_unknown && i == 2)
+        if (t->unknown_bytes & (1u << i))
             printf("?? ");
         else if (i < s->size)
             printf("%02X ", (unsigned)s->bytes[i]);
@@ -1411,7 +1670,7 @@ static void trace_instruction(Machine *m, const Slot *s)
     printf(" %-12s %02X %02X %04X %04X |%s|\n", text, (unsigned)r->a,
            (unsigned)r->b, (unsigned)r->ix, (unsigned)r->sp, flags);
     t->insn_pending = false;
-    t->byte_unknown = false;
+    t->unknown_bytes = 0;
 }
 
 static inline bool run_cycle(Machine *m, bool trace)

@@ -1,0 +1,21 @@
+PC    BYTES        INSTRUCTION  A  B  IX   SP   CCR
+FF00  CE 00 80     LDX #$0080   00 00 0000 0000 | IZ   |
+FF03  9E 40        LDS $40      00 00 0080 0000 | I    |
+FF05  9F 42        STS $42      00 00 0080 0080 | I    |
+FF07  AE 01        LDS $01,X    00 00 0080 0080 | I    |
+FF09  AF 03        STS $03,X    00 00 0080 80FF | I N  |
+FF0B  BE 00 40     LDS $0040    00 00 0080 80FF | I N  |
+FF0E  BF 00 44     STS $0044    00 00 0080 0080 | I    |
+FF11  DE 40        LDX $40      00 00 0080 0080 | I    |
+FF13  DF 46        STX $46      00 00 0080 0080 | I    |
+FF15  EE 00        LDX $00,X    00 00 0080 0080 | I    |
+FF17  EF 05        STX $05,X    00 00 0080 0080 | I    |
+FF19  FE 00 40     LDX $0040    00 00 0080 0080 | I    |
+FF1C  FF 00 48     STX $0048    00 00 0080 0080 | I    |
+FF1F  9E 42        LDS $42      00 00 0080 0080 | I    |
+FF21  9E 83        LDS $83      00 00 0080 0080 | I    |
+FF23  9E 44        LDS $44      00 00 0080 80FF | I N  |
+FF25  DE 46        LDX $46      00 00 0080 0080 | I    |
+FF27  DE 85        LDX $85      00 00 0080 0080 | I    |
+FF29  DE 48        LDX $48      00 00 0080 0080 | I    |
+FF2B  B7 FE FF     STAA $FEFF   00 00 0080 0080 | I    |
