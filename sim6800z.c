@@ -119,12 +119,14 @@ static void trace_phase(const Machine *m)
            (unsigned)r->ix, (unsigned)r->sp, flags);
 }
 
-static void begin_phase(Machine *m, Phase phase)
+static void begin_phase(Machine *m, Phase phase, bool trace)
 {
     m->phase = phase;
     m->trace.rw = 0;
-    m->trace.fetch = false;
-    m->trace.before = m->cpu.r;
+    if (trace) {
+        m->trace.fetch = false;
+        m->trace.before = m->cpu.r;
+    }
 }
 
 static void trace_bus(Machine *m, char rw, uint16_t addr, uint8_t data)
@@ -795,7 +797,7 @@ static void trace_instruction(Machine *m, const Slot *s)
     t->insn_pending = false;
 }
 
-static bool run_cycle(Machine *m)
+static inline bool run_cycle(Machine *m, bool trace)
 {
     Cpu *c = &m->cpu;
     Trace *t = &m->trace;
@@ -804,27 +806,30 @@ static bool run_cycle(Machine *m)
     PhasePlan *phi1 = phase_plan(c, tick);
     PhasePlan *phi2 = phase_plan(c, tick + 1);
 
-    begin_phase(m, PHI1);
+    begin_phase(m, PHI1, trace);
     run_phase_jobs(m, phi1);
-    trace_phase(m);
+    if (trace)
+        trace_phase(m);
 
     Slot *current = &c->slots[c->current];
-    if (phi1->trace_start) {
+    if (trace && phi1->trace_start) {
         phi1->trace_start = false;
         t->insn = c->r;
         t->insn_pending = true;
         trace_instruction(m, current);
     }
 
-    begin_phase(m, PHI2_END);
+    begin_phase(m, PHI2_END, trace);
     if (phi2->fetch) {
         phi2->fetch = false;
         uint16_t addr = c->fetch_addr;
         uint8_t opcode = bus_read8(m, addr);
-        t->fetch = true;
+        if (trace)
+            t->fetch = true;
         c->r.pc = (uint16_t)(addr + 1);
         run_phase_jobs(m, phi2);
-        trace_phase(m);
+        if (trace)
+            trace_phase(m);
         const Instruction *insn = &c->instructions[opcode];
         if (insn->step == NULL) {
             fprintf(stderr, "Unsupported opcode %02X at %04X\n",
@@ -837,13 +842,25 @@ static bool run_cycle(Machine *m)
         assert(!s->active);
         *s = (Slot){ .insn = insn, .active = true, .bytes = { opcode }, .size = 1 };
         reserve_instruction(c, tick + 1, insn);
-        t->insn_addr = addr;
-        if (t->mode == TRACE_INSN)
+        if (trace && t->mode == TRACE_INSN) {
+            t->insn_addr = addr;
             phase_plan(c, tick + 2)->trace_start = true;
+        }
     } else {
         run_phase_jobs(m, phi2);
-        trace_instruction(m, current);
-        trace_phase(m);
+        if (trace) {
+            trace_instruction(m, current);
+            trace_phase(m);
+        }
+    }
+    return true;
+}
+
+static inline bool run(Machine *m, bool trace)
+{
+    while (!m->stopped) {
+        if (!run_cycle(m, trace))
+            return false;
     }
     return true;
 }
@@ -1036,17 +1053,18 @@ int main(int argc, char **argv)
 
     /* Deterministic power-on CCR matching the reference model's seed. */
     m.cpu.r.cc = I | Z;
+    const bool trace = m.trace.mode != TRACE_NONE;
     m.cycle = 1;
-    begin_phase(&m, PHI1);
+    begin_phase(&m, PHI1, trace);
     trace_phase(&m);
-    begin_phase(&m, PHI2_END);
+    begin_phase(&m, PHI2_END, trace);
     uint8_t hi = bus_read8(&m, 0xfffe);
     trace_phase(&m);
 
     m.cycle++;
-    begin_phase(&m, PHI1);
+    begin_phase(&m, PHI1, trace);
     trace_phase(&m);
-    begin_phase(&m, PHI2_END);
+    begin_phase(&m, PHI2_END, trace);
     uint8_t lo = bus_read8(&m, 0xffff);
     m.cpu.r.pc = ((uint16_t)hi << 8) | lo;
     m.trace.pc_valid = true;
@@ -1054,10 +1072,8 @@ int main(int argc, char **argv)
 
     request_fetch(&m.cpu, m.cpu.r.pc);
     phase_plan(&m.cpu, (unsigned)m.cycle * 2 + 3)->fetch = true;
-    while (!m.stopped) {
-        if (!run_cycle(&m))
-            return 1;
-    }
+    if (!run(&m, trace))
+        return 1;
 
     if (m.status != 0) {
         fprintf(stderr, "***FAIL %u\n", (unsigned)m.status);
