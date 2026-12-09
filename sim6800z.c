@@ -428,10 +428,75 @@ static void finish_word_flags(Machine *m, Slot *s)
 #define PHI1_AT(cycle) (2 * (cycle) - 3)
 #define PHI2_END_AT(cycle) (2 * (cycle) - 2)
 
+/* Older instructions reserve first and must run first on overlap. */
+static void reserve_job(Cpu *c, unsigned tick, unsigned phase)
+{
+    PhasePlan *plan = &c->plan[tick & (PHASE_PLAN_SIZE - 1)];
+    uint8_t job = (uint8_t)((phase << 1) | c->current);
+    if (plan->jobs[0]) {
+        assert(!plan->jobs[1]);
+        plan->jobs[1] = job;
+    } else {
+        plan->jobs[0] = job;
+    }
+}
+
+static void hcf_read(Machine *m, Slot *s, unsigned phase)
+{
+    bus_read8(m, s->address++);
+    reserve_job(&m->cpu, (unsigned)m->cycle * 2 + 3, phase);
+}
+
 #define BEGIN_INSTRUCTIONS
 #define END_INSTRUCTIONS
 
 BEGIN_INSTRUCTIONS
+
+static void hcf_direct(Machine *m, Slot *s, unsigned phase)
+{
+    switch (phase) {
+    case PHI2_END_AT(2):
+        s->address = fetch_operand(m, s, m->cpu.r.pc++);
+        break;
+    case PHI2_END_AT(3):
+        s->step = hcf_read;
+        hcf_read(m, s, phase);
+        break;
+    default:
+        assert(0);
+    }
+}
+
+static void hcf_stack(Machine *m, Slot *s, unsigned phase)
+{
+    Registers *r = &m->cpu.r;
+    switch (phase) {
+    case PHI2_END_AT(2):
+        bus_read8(m, r->pc);
+        break;
+    case PHI2_END_AT(3):
+        s->address = r->sp;
+        bus_write8(m, r->sp--, (uint8_t)r->pc);
+        break;
+    case PHI2_END_AT(4):
+        bus_write8(m, r->sp, (uint8_t)(r->pc >> 8));
+        break;
+    case PHI2_END_AT(5):
+    case PHI2_END_AT(7):
+        bus_read8(m, (uint16_t)(r->sp - 1));
+        break;
+    case PHI2_END_AT(6):
+    case PHI2_END_AT(8):
+        bus_read8(m, r->sp);
+        break;
+    case PHI2_END_AT(9):
+        s->step = hcf_read;
+        hcf_read(m, s, phase);
+        break;
+    default:
+        assert(0);
+    }
+}
 
 static void alu_imm(Machine *m, Slot *s, unsigned phase)
 {
@@ -1741,7 +1806,9 @@ static const Instruction mc6800_instructions[256] = {
     { "RTS",  1, OPERAND_PLAIN, rts, rts_timing, PHI2_END_AT(6) },
     { "RTI*", 1, OPERAND_PLAIN, rti_3a, rti_3a_timing, PHI2_END_AT(11) },
     { "RTI",  1, OPERAND_PLAIN, rti, rti_timing, PHI2_END_AT(11) },
-    {0}, {0}, {0},
+    { "HCF*", 1, OPERAND_PLAIN, hcf_stack, hcf_stack_timing, 0 },
+    { "HCF*", 1, OPERAND_PLAIN, hcf_stack, hcf_stack_timing, 0 },
+    {0},
     { "SWI",  1, OPERAND_PLAIN, swi, swi_timing, PHI2_END_AT(13) },
     /* 40–4F */
     UNARY_ACC(NEGA), UNARY_ACC(NEGA*), UNARY_ACC(COMA*), UNARY_ACC(COMA),
@@ -1783,7 +1850,7 @@ static const Instruction mc6800_instructions[256] = {
     { "STAA", 2, OPERAND_PLAIN, st_dir, st_dir_timing, PHI2_END_AT(5) },
     ALU_DIR(EORA), ALU_DIR(ADCA), ALU_DIR(ORAA), ALU_DIR(ADDA),
     { "CPX",  2, OPERAND_PLAIN, cpx_dir, cpx_dir_timing, PHI2_END_AT(5) },
-    {0},
+    { "HCF*", 2, OPERAND_PLAIN, hcf_direct, hcf_direct_timing, 0 },
     { "LDS",  2, OPERAND_PLAIN, ld16_dir, ld16_dir_timing, PHI2_END_AT(5) },
     { "STS",  2, OPERAND_PLAIN, st16_dir, st16_dir_timing, PHI2_END_AT(6) },
     /* A0–AF */
@@ -1818,7 +1885,8 @@ static const Instruction mc6800_instructions[256] = {
     ALU_DIR(ANDB), ALU_DIR(BITB), ALU_DIR(LDAB),
     { "STAB", 2, OPERAND_PLAIN, st_dir, st_dir_timing, PHI2_END_AT(5) },
     ALU_DIR(EORB), ALU_DIR(ADCB), ALU_DIR(ORAB), ALU_DIR(ADDB),
-    { "CPX*",  2, OPERAND_PLAIN, cpx_dir, cpx_dir_timing, PHI2_END_AT(5) }, {0},
+    { "CPX*",  2, OPERAND_PLAIN, cpx_dir, cpx_dir_timing, PHI2_END_AT(5) },
+    { "HCF*", 2, OPERAND_PLAIN, hcf_direct, hcf_direct_timing, 0 },
     { "LDX",  2, OPERAND_PLAIN, ld16_dir, ld16_dir_timing, PHI2_END_AT(5) },
     { "STX",  2, OPERAND_PLAIN, st16_dir, st16_dir_timing, PHI2_END_AT(6) },
     /* E0–EF */
@@ -1997,28 +2065,17 @@ static const Instruction mb8861_instructions[256] = {
     { "STX",  3, OPERAND_PLAIN, st16_ext, st16_ext_timing, PHI2_END_AT(7) },
 };
 
-static PhasePlan *phase_plan(Cpu *c, unsigned tick)
-{
-    return &c->plan[tick & (PHASE_PLAN_SIZE - 1)];
-}
-
 static void reserve_instruction(Cpu *c, unsigned tick, const Instruction *insn)
 {
     const uint8_t *timing = insn->timing;
-    assert(insn->next_fetch != 0 && insn->next_fetch < PHASE_PLAN_SIZE);
-    phase_plan(c, tick + insn->next_fetch)->fetch = true;
+    assert(insn->next_fetch < PHASE_PLAN_SIZE);
+    if (insn->next_fetch)
+        c->plan[(tick + insn->next_fetch) & (PHASE_PLAN_SIZE - 1)].fetch = true;
 
     for (unsigned i = 0; timing[i] != 0; i++) {
         unsigned delay = timing[i];
         assert(delay < PHASE_PLAN_SIZE);
-        PhasePlan *plan = phase_plan(c, tick + delay);
-        uint8_t job = (uint8_t)((delay << 1) | c->current);
-        if (plan->jobs[0]) {
-            assert(!plan->jobs[1]);
-            plan->jobs[1] = job;
-        } else {
-            plan->jobs[0] = job;
-        }
+        reserve_job(c, tick + delay, delay);
     }
 }
 
@@ -2108,8 +2165,8 @@ static inline bool run_cycle(Machine *m, bool trace)
     Trace *t = &m->trace;
     m->cycle++;
     unsigned tick = (unsigned)m->cycle * 2;
-    PhasePlan *phi1 = phase_plan(c, tick);
-    PhasePlan *phi2 = phase_plan(c, tick + 1);
+    PhasePlan *phi1 = &c->plan[tick & (PHASE_PLAN_SIZE - 1)];
+    PhasePlan *phi2 = &c->plan[(tick + 1) & (PHASE_PLAN_SIZE - 1)];
 
     begin_phase(m, PHI1, trace);
     run_phase_jobs(m, phi1);
@@ -2161,7 +2218,7 @@ static inline bool run_cycle(Machine *m, bool trace)
         reserve_instruction(c, tick + 1, insn);
         if (trace && t->mode == TRACE_INSN) {
             t->insn_addr = addr;
-            phase_plan(c, tick + 2)->trace_start = true;
+            c->plan[(tick + 2) & (PHASE_PLAN_SIZE - 1)].trace_start = true;
         }
     } else {
         run_phase_jobs(m, phi2);
@@ -2399,7 +2456,7 @@ int main(int argc, char **argv)
     trace_phase(&m);
 
     request_fetch(&m.cpu, m.cpu.r.pc);
-    phase_plan(&m.cpu, (unsigned)m.cycle * 2 + 3)->fetch = true;
+    m.cpu.plan[((unsigned)m.cycle * 2 + 3) & (PHASE_PLAN_SIZE - 1)].fetch = true;
     if (!run(&m, trace))
         return m.status;
 

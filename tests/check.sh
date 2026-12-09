@@ -17,6 +17,8 @@ fi
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' 0
 
+mkfifo "$tmp/pipe"
+
 check_trace()
 {
     case $2 in
@@ -30,10 +32,19 @@ check_trace()
             { echo "$status"; cat "$tmp/stderr"; } > "$tmp/actual.trace"
             ;;
         *)
-            if ! "$sim" --level=4 --trace="$2" "$1" > "$tmp/stdout" 2> "$tmp/actual.trace"; then
-                cat "$tmp/actual.trace" >&2
+            lines=$(wc -l < "$3")
+            limit=$((lines + 10))
+            "$sim" --level=4 --trace="$2" "$1" > "$tmp/stdout" 2> "$tmp/pipe" &
+            pid=$!
+            head -n "$limit" < "$tmp/pipe" > "$tmp/output"
+            if [ "$(wc -l < "$tmp/output")" -eq "$limit" ]; then
+                kill "$pid" 2>/dev/null || :
+                wait "$pid" 2>/dev/null || :
+            elif ! wait "$pid"; then
+                cat "$tmp/output" >&2
                 return 1
             fi
+            head -n "$lines" "$tmp/output" > "$tmp/actual.trace"
             ;;
     esac
     if [ -s "$tmp/stdout" ]; then
