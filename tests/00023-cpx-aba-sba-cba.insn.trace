@@ -1,0 +1,14 @@
+PC    BYTES        INSTRUCTION  A  B  IX   SP   CCR
+FF00  CE 00 80     LDX #$0080   00 00 0000 0000 | IZ   |
+FF03  0D           SEC          00 00 0080 0000 | I    |
+FF04  8C 00 81     CPX #$0081   00 00 0080 0000 | I   C|
+FF07  9C 40        CPX $40      00 00 0080 0000 | I   C|
+FF09  AC 01        CPX $01,X    00 00 0080 0000 | IZ  C|
+FF0B  BC 00 42     CPX $0042    00 00 0080 0000 | I N C|
+FF0E  86 7F        LDAA #$7F    00 00 0080 0000 | I NVC|
+FF10  C6 01        LDAB #$01    7F 00 0080 0000 | I   C|
+FF12  1B           ABA          7F 01 0080 0000 | I   C|
+FF13  11           CBA          80 01 0080 0000 |HI NV |
+FF14  10           SBA          80 01 0080 0000 |HI  V |
+FF15  86 00        LDAA #$00    7F 01 0080 0000 |HI  V |
+FF17  B7 FE FF     STAA $FEFF   00 01 0080 0000 |HIZ   |
