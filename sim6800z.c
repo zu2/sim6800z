@@ -394,6 +394,51 @@ static void rts(Machine *m, Slot *s, Phase phase)
     }
 }
 
+static void rti(Machine *m, Slot *s, Phase phase)
+{
+    Registers *r = &m->cpu.r;
+    if (phase == PHI1) {
+        if (s->cycle == 5)
+            r->cc = s->alu.value & 0x3f;
+        return;
+    }
+
+    /* SP holds the CCR address until the high byte of PC is read. */
+    switch (s->cycle) {
+    case 2:
+        (void)bus_read8(m, r->pc);
+        break;
+    case 3:
+        r->sp++;
+        break;
+    case 4:
+        s->alu.value = bus_read8(m, r->sp);
+        break;
+    case 5:
+        r->b = bus_read8(m, (uint16_t)(r->sp + 1));
+        break;
+    case 6:
+        r->a = bus_read8(m, (uint16_t)(r->sp + 2));
+        break;
+    case 7:
+        r->ix = (r->ix & 0x00ff) |
+                ((uint16_t)bus_read8(m, (uint16_t)(r->sp + 3)) << 8);
+        break;
+    case 8:
+        r->ix = (r->ix & 0xff00) | bus_read8(m, (uint16_t)(r->sp + 4));
+        break;
+    case 9:
+        s->address = (uint16_t)bus_read8(m, (uint16_t)(r->sp + 5)) << 8;
+        r->sp += 6;
+        break;
+    case 10:
+        s->address |= bus_read8(m, r->sp);
+        request_fetch(&m->cpu, s->address);
+        s->cycle = 0;
+        break;
+    }
+}
+
 static void swi(Machine *m, Slot *s, Phase phase)
 {
     Registers *r = &m->cpu.r;
@@ -486,7 +531,9 @@ static const Instruction mc6800_instructions[256] = {
     {0},
     {0},
     { "RTS",  1, OPERAND_PLAIN, rts },
-    {0}, {0}, {0}, {0}, {0},
+    {0},
+    { "RTI",  1, OPERAND_PLAIN, rti },
+    {0}, {0}, {0},
     { "SWI",  1, OPERAND_PLAIN, swi },
     /* 40–4F */
     {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
@@ -573,7 +620,9 @@ static const Instruction mb8861_instructions[256] = {
     {0},
     {0},
     { "RTS",  1, OPERAND_PLAIN, rts },
-    {0}, {0}, {0}, {0}, {0},
+    {0},
+    { "RTI",  1, OPERAND_PLAIN, rti },
+    {0}, {0}, {0},
     { "SWI",  1, OPERAND_PLAIN, swi },
     /* 40–4F */
     {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
