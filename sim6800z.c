@@ -7,6 +7,8 @@
 #include <string.h>
 
 #include "acia.h"
+#include "pia.h"
+#include "mikbug-tty.h"
 
 enum {
     C = 1u << 0,
@@ -82,6 +84,8 @@ struct Machine {
     uint8_t memory[65536];
     uint8_t rom[65536];
     Acia acia;
+    MikbugPia mikbug;
+    unsigned pia_base;  /* 65536 when absent */
     uint64_t cycle;
     Phase phase;
     bool stopped;
@@ -153,7 +157,7 @@ static void trace_bus(Machine *m, char rw, uint16_t addr, uint8_t data)
 
 static bool peek8(const Machine *m, uint16_t addr, uint8_t *value)
 {
-    if (addr == 0xfeff || acia_selected(&m->acia, addr))
+    if ((unsigned)addr - m->pia_base < 4 || addr == 0xfeff || acia_selected(&m->acia, addr))
         return false;
     *value = m->memory[addr];
     return true;
@@ -165,6 +169,12 @@ static uint8_t bus_read8(Machine *m, uint16_t addr)
     if (acia_selected(&m->acia, addr)) {
         value = acia_read(&m->acia, addr - m->acia.base, m->cycle);
         m->cpu.irq_low = (acia_status(&m->acia) & 0x80) != 0;
+    } else if ((unsigned)addr - m->pia_base < 4) {
+        value = mikbug_read(&m->mikbug, addr - m->pia_base, m->cycle);
+        if (m->mikbug.tty.error) {
+            m->status = 1;
+            m->stopped = true;
+        }
     }
     trace_bus(m, 'R', addr, value);
     return value;
@@ -179,6 +189,12 @@ static void bus_write8(Machine *m, uint16_t addr, uint8_t value)
     } else if (acia_selected(&m->acia, addr)) {
         acia_write(&m->acia, addr - m->acia.base, value, m->cycle);
         m->cpu.irq_low = (acia_status(&m->acia) & 0x80) != 0;
+    } else if ((unsigned)addr - m->pia_base < 4) {
+        mikbug_write(&m->mikbug, addr - m->pia_base, value, m->cycle);
+        if (m->mikbug.tty.error) {
+            m->status = 1;
+            m->stopped = true;
+        }
     } else if (!m->rom[addr]) {
         m->memory[addr] = value;
     }
@@ -2313,6 +2329,11 @@ static inline bool run(Machine *m, bool trace)
             }
             m->cpu.irq_low = (acia_status(&m->acia) & 0x80) != 0;
         }
+        if (m->cycle >= m->mikbug.tty.tx_sample && !mikbug_sample(&m->mikbug)) {
+            perror("MIKBUG terminal");
+            m->status = 1;
+            return false;
+        }
         if (interrupted) {
             m->status = 128 + interrupted;
             return false;
@@ -2487,6 +2508,8 @@ int main(int argc, char **argv)
 {
     Machine m = {0};
     Acia *a = &m.acia;
+    m.pia_base = 65536;
+    enum { AUTO, ACIA, PIA } console = AUTO;
     a->cpu_hz = 1000000;
     a->clock_hz = 153600;
     a->control = 3;
@@ -2514,13 +2537,21 @@ int main(int argc, char **argv)
                 a->base == 0xfefe || a->base == 0xfeff)
                 break;
             a->enabled = true;
-        } else if (!trace_mode(argv[1], &m.trace.mode))
+        } else if (!strncmp(argv[1], "--pia-base=", 11)) {
+            if (!number(argv[1] + 11, 0xfffc, &m.pia_base) ||
+                0xfeffu - m.pia_base < 4)
+                break;
+        } else if (!strcmp(argv[1], "--console=acia"))
+            console = ACIA;
+        else if (!strcmp(argv[1], "--console=pia"))
+            console = PIA;
+        else if (!trace_mode(argv[1], &m.trace.mode))
             break;
         argv++;
         argc--;
     }
     if (argc != 2 || argv[1][0] == '-') {
-        fprintf(stderr, "usage: sim6800z [--cpu-clock=Hz] [--acia-base=addr] [--acia-clock=Hz] [--cpu=mc6800|mb8861] [--level=1|2|3|4] [--trace=insn|events|phases|none] ROM.bin|ROM.s19\n");
+        fprintf(stderr, "usage: sim6800z [--cpu-clock=Hz] [--acia-base=addr] [--acia-clock=Hz] [--pia-base=addr] [--console=acia|pia] [--cpu=mc6800|mb8861] [--level=1|2|3|4] [--trace=insn|events|phases|none] ROM.bin|ROM.s19\n");
         return 1;
     }
     memcpy(instructions, model, sizeof instructions);
@@ -2531,8 +2562,25 @@ int main(int argc, char **argv)
     if (!load_rom(&m, argv[1]))
         return 1;
 
-    if (a->enabled) {
+    bool have_pia = m.pia_base < 65536;
+    if ((console == ACIA && !a->enabled) || (console == PIA && !have_pia)) {
+        fputs("selected console device is absent\n", stderr);
+        return 1;
+    }
+    if (have_pia && a->enabled && a->base < m.pia_base + 4 && m.pia_base < a->base + 2) {
+        fputs("ACIA and PIA addresses overlap\n", stderr);
+        return 1;
+    }
+    m.mikbug.tty.connected = have_pia && (console == PIA || !a->enabled);
+    m.mikbug.tty.bit_cycles = a->cpu_hz / 300;
+    if (!m.mikbug.tty.bit_cycles)
+        m.mikbug.tty.bit_cycles = 1;
+    m.mikbug.tty.tx_sample = UINT64_MAX;
+    m.mikbug.tty.poll_at = 12ULL * m.mikbug.tty.bit_cycles;
+    a->console = a->enabled && !m.mikbug.tty.connected;
+    if (a->enabled)
         a->page[a->base >> 8] = a->page[(a->base + 1) >> 8] = true;
+    if (a->enabled || have_pia) {
         if (!open_tty()) {
             perror("stdin");
             return 1;

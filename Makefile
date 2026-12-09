@@ -1,7 +1,7 @@
 CC = gcc
 CFLAGS = -std=c11 -O2 -Wall -Wextra -Wpedantic
 
-sim6800z: sim6800z.c acia.h instruction-timing.inc
+sim6800z: sim6800z.c acia.h pia.h mikbug-tty.h instruction-timing.inc
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -o $@ $< $(LDLIBS)
 
 instruction-timing.inc: sim6800z.c instruction-timing.awk

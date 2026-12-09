@@ -25,7 +25,14 @@ check_trace()
         default|level[1-4])
             status=0
             if [ "$2" = default ]; then
-                "$sim" "$1" > "$tmp/stdout" 2> "$tmp/stderr" || status=$?
+                (
+                    rom=$1
+                    set --
+                    case ${rom##*/} in
+                        *-pia-stop.s19) set -- --pia-base=0x80 --cpu-clock=6000 ;;
+                    esac
+                    "$sim" "$@" "$rom"
+                ) > "$tmp/stdout" 2> "$tmp/stderr" || status=$?
             else
                 "$sim" --level="${2#level}" "$1" > "$tmp/stdout" 2> "$tmp/stderr" || status=$?
             fi

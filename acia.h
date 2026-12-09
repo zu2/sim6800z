@@ -8,7 +8,7 @@
 
 typedef struct {
     unsigned cpu_hz, clock_hz, base;
-    bool page[256], enabled, full, pending, sending, eof;
+    bool page[256], enabled, console, full, pending, sending, eof;
     uint8_t control, rx, tx, shift, input[256];
     size_t pos, end;
     uint64_t due, input_due, rx_due, tx_due, rx_rem, tx_rem;
@@ -91,7 +91,7 @@ static void acia_write(Acia *a, unsigned reg, uint8_t v, uint64_t now)
             a->rx_due = a->tx_due = a->input_due = UINT64_MAX;
             a->rx_rem = a->tx_rem = 0;
         } else {
-            if (!a->eof && a->input_due == UINT64_MAX && a->pos == a->end)
+            if (a->console && !a->eof && a->input_due == UINT64_MAX && a->pos == a->end)
                 a->input_due = now + 1;
             if (a->pos < a->end && a->rx_due == UINT64_MAX && !a->full)
                 a->rx_due = now + frame_cycles(a, &a->rx_rem);
@@ -155,7 +155,7 @@ static bool acia_service(Acia *a, uint64_t now)
     }
     if (a->tx_due <= now) {
         a->tx_due = UINT64_MAX;
-        if (a->sending && (putchar(a->shift) == EOF || fflush(stdout) == EOF))
+        if (a->sending && a->console && (putchar(a->shift) == EOF || fflush(stdout) == EOF))
             return false;
         a->sending = false;
         if (a->pending && (a->control & 0x60) != 0x60) {
