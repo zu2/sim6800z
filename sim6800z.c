@@ -208,6 +208,30 @@ static uint16_t branch_target(uint16_t next_pc, uint8_t displacement)
     return (uint16_t)(next_pc + offset);
 }
 
+static bool branch_taken(uint8_t opcode, uint8_t cc)
+{
+    bool less = ((cc & N) != 0) != ((cc & V) != 0);
+
+    switch (opcode) {
+    case 0x20: return true;                        /* BRA */
+    case 0x22: return !(cc & (C | Z));             /* BHI */
+    case 0x23: return cc & (C | Z);                /* BLS */
+    case 0x24: return !(cc & C);                   /* BCC */
+    case 0x25: return cc & C;                      /* BCS */
+    case 0x26: return !(cc & Z);                   /* BNE */
+    case 0x27: return cc & Z;                      /* BEQ */
+    case 0x28: return !(cc & V);                   /* BVC */
+    case 0x29: return cc & V;                      /* BVS */
+    case 0x2a: return !(cc & N);                   /* BPL */
+    case 0x2b: return cc & N;                      /* BMI */
+    case 0x2c: return !less;                       /* BGE */
+    case 0x2d: return less;                        /* BLT */
+    case 0x2e: return !(cc & Z) && !less;          /* BGT */
+    case 0x2f: return (cc & Z) || less;            /* BLE */
+    default: assert(0); return false;
+    }
+}
+
 /* Half-cycle offsets from the opcode fetch, at the end of cycle 1. */
 #define PHI1_AT(cycle) (2 * (cycle) - 3)
 #define PHI2_END_AT(cycle) (2 * (cycle) - 2)
@@ -396,7 +420,7 @@ static void psha(Machine *m, Slot *s, unsigned phase)
     }
 }
 
-static void bne(Machine *m, Slot *s, unsigned phase)
+static void branch(Machine *m, Slot *s, unsigned phase)
 {
     Registers *r = &m->cpu.r;
     switch (phase) {
@@ -406,7 +430,7 @@ static void bne(Machine *m, Slot *s, unsigned phase)
         break;
     case PHI2_END_AT(4): {
         uint16_t target = r->pc;
-        if (!(r->cc & Z))
+        if (branch_taken(s->bytes[0], r->cc))
             target = branch_target(target, s->bytes[1]);
         request_fetch(&m->cpu, target);
         s->active = false;
@@ -604,12 +628,22 @@ static const Instruction mc6800_instructions[256] = {
     {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
     {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
     /* 20–2F */
-    {0}, {0}, {0}, {0},
+    { "BRA",  2, OPERAND_RELATIVE, branch, branch_timing, PHI2_END_AT(5) },
     {0},
-    {0},
-    { "BNE",  2, OPERAND_RELATIVE, bne, bne_timing, PHI2_END_AT(5) },
-    {0},
-    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
+    { "BHI",  2, OPERAND_RELATIVE, branch, branch_timing, PHI2_END_AT(5) },
+    { "BLS",  2, OPERAND_RELATIVE, branch, branch_timing, PHI2_END_AT(5) },
+    { "BCC",  2, OPERAND_RELATIVE, branch, branch_timing, PHI2_END_AT(5) },
+    { "BCS",  2, OPERAND_RELATIVE, branch, branch_timing, PHI2_END_AT(5) },
+    { "BNE",  2, OPERAND_RELATIVE, branch, branch_timing, PHI2_END_AT(5) },
+    { "BEQ",  2, OPERAND_RELATIVE, branch, branch_timing, PHI2_END_AT(5) },
+    { "BVC",  2, OPERAND_RELATIVE, branch, branch_timing, PHI2_END_AT(5) },
+    { "BVS",  2, OPERAND_RELATIVE, branch, branch_timing, PHI2_END_AT(5) },
+    { "BPL",  2, OPERAND_RELATIVE, branch, branch_timing, PHI2_END_AT(5) },
+    { "BMI",  2, OPERAND_RELATIVE, branch, branch_timing, PHI2_END_AT(5) },
+    { "BGE",  2, OPERAND_RELATIVE, branch, branch_timing, PHI2_END_AT(5) },
+    { "BLT",  2, OPERAND_RELATIVE, branch, branch_timing, PHI2_END_AT(5) },
+    { "BGT",  2, OPERAND_RELATIVE, branch, branch_timing, PHI2_END_AT(5) },
+    { "BLE",  2, OPERAND_RELATIVE, branch, branch_timing, PHI2_END_AT(5) },
     /* 30–3F */
     {0}, {0}, {0}, {0},
     {0},
@@ -697,12 +731,22 @@ static const Instruction mb8861_instructions[256] = {
     {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
     {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
     /* 20–2F */
-    {0}, {0}, {0}, {0},
+    { "BRA",  2, OPERAND_RELATIVE, branch, branch_timing, PHI2_END_AT(5) },
     {0},
-    {0},
-    { "BNE",  2, OPERAND_RELATIVE, bne, bne_timing, PHI2_END_AT(5) },
-    {0},
-    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
+    { "BHI",  2, OPERAND_RELATIVE, branch, branch_timing, PHI2_END_AT(5) },
+    { "BLS",  2, OPERAND_RELATIVE, branch, branch_timing, PHI2_END_AT(5) },
+    { "BCC",  2, OPERAND_RELATIVE, branch, branch_timing, PHI2_END_AT(5) },
+    { "BCS",  2, OPERAND_RELATIVE, branch, branch_timing, PHI2_END_AT(5) },
+    { "BNE",  2, OPERAND_RELATIVE, branch, branch_timing, PHI2_END_AT(5) },
+    { "BEQ",  2, OPERAND_RELATIVE, branch, branch_timing, PHI2_END_AT(5) },
+    { "BVC",  2, OPERAND_RELATIVE, branch, branch_timing, PHI2_END_AT(5) },
+    { "BVS",  2, OPERAND_RELATIVE, branch, branch_timing, PHI2_END_AT(5) },
+    { "BPL",  2, OPERAND_RELATIVE, branch, branch_timing, PHI2_END_AT(5) },
+    { "BMI",  2, OPERAND_RELATIVE, branch, branch_timing, PHI2_END_AT(5) },
+    { "BGE",  2, OPERAND_RELATIVE, branch, branch_timing, PHI2_END_AT(5) },
+    { "BLT",  2, OPERAND_RELATIVE, branch, branch_timing, PHI2_END_AT(5) },
+    { "BGT",  2, OPERAND_RELATIVE, branch, branch_timing, PHI2_END_AT(5) },
+    { "BLE",  2, OPERAND_RELATIVE, branch, branch_timing, PHI2_END_AT(5) },
     /* 30–3F */
     {0}, {0}, {0}, {0},
     {0},

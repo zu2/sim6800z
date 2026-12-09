@@ -1,0 +1,26 @@
+PC    BYTES        INSTRUCTION  A  B  IX   SP   CCR
+FF00  8E 00 20     LDS #$0020   00 00 0000 0000 | IZ   |
+FF03  3B           RTI          00 00 0000 0020 | I    |
+FF10  20 01        BRA $FF13    00 00 0000 0027 | I  VC|
+FF13  22 01        BHI $FF16    00 00 0000 0027 | I  VC|
+FF15  01           NOP          00 00 0000 0027 | I  VC|
+FF16  23 01        BLS $FF19    00 00 0000 0027 | I  VC|
+FF19  24 01        BCC $FF1C    00 00 0000 0027 | I  VC|
+FF1B  01           NOP          00 00 0000 0027 | I  VC|
+FF1C  25 01        BCS $FF1F    00 00 0000 0027 | I  VC|
+FF1F  26 01        BNE $FF22    00 00 0000 0027 | I  VC|
+FF22  27 01        BEQ $FF25    00 00 0000 0027 | I  VC|
+FF24  01           NOP          00 00 0000 0027 | I  VC|
+FF25  28 01        BVC $FF28    00 00 0000 0027 | I  VC|
+FF27  01           NOP          00 00 0000 0027 | I  VC|
+FF28  29 01        BVS $FF2B    00 00 0000 0027 | I  VC|
+FF2B  2A 01        BPL $FF2E    00 00 0000 0027 | I  VC|
+FF2E  2B 01        BMI $FF31    00 00 0000 0027 | I  VC|
+FF30  01           NOP          00 00 0000 0027 | I  VC|
+FF31  2C 01        BGE $FF34    00 00 0000 0027 | I  VC|
+FF33  01           NOP          00 00 0000 0027 | I  VC|
+FF34  2D 01        BLT $FF37    00 00 0000 0027 | I  VC|
+FF37  2E 01        BGT $FF3A    00 00 0000 0027 | I  VC|
+FF39  01           NOP          00 00 0000 0027 | I  VC|
+FF3A  2F 01        BLE $FF3D    00 00 0000 0027 | I  VC|
+FF3D  B7 FE FF     STAA $FEFF   00 00 0000 0027 | I  VC|
