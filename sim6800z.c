@@ -82,7 +82,7 @@ struct Machine {
     Cpu cpu;
     Trace trace;
     uint8_t memory[65536];
-    uint8_t rom[65536];
+    unsigned rom_base;  /* Bottom of a top-aligned BIN image. */
     Acia acia;
     MikbugPia mikbug;
     unsigned pia_base;  /* 65536 when absent */
@@ -195,7 +195,7 @@ static void bus_write8(Machine *m, uint16_t addr, uint8_t value)
             m->status = 1;
             m->stopped = true;
         }
-    } else if (!m->rom[addr]) {
+    } else if (addr < m->rom_base) {
         m->memory[addr] = value;
     }
 }
@@ -2356,7 +2356,7 @@ static bool load_bin(Machine *m, FILE *file, const char *name)
     size_t base = sizeof m->memory - size;
     memmove(m->memory + base, m->memory, size);
     memset(m->memory, 0, base);
-    memset(m->rom + base, 1, size);
+    m->rom_base = base;
     return true;
 }
 
@@ -2402,7 +2402,7 @@ static const char *parse_s19(const char *line, size_t length, uint8_t record[256
     return NULL;
 }
 
-static bool load_s19(Machine *m, FILE *file, const char *name)
+static bool load_s19(Machine *m, FILE *file, const char *name, bool vector[2])
 {
     char line[4 + 2 * 255 + 3];  /* Record, CRLF and NUL */
     unsigned long line_number = 0, records = 0;
@@ -2422,7 +2422,10 @@ static bool load_s19(Machine *m, FILE *file, const char *name)
         const char *error;
         if (ended)
             error = "record after S9";
-        else
+        else if (length == 2 && line[0] == 'S' && line[1] == '9') {
+            ended = true;
+            continue;
+        } else
             error = parse_s19(line, length, record);
         if (error != NULL) {
             fprintf(stderr, "%s:%lu: %s\n", name, line_number, error);
@@ -2439,7 +2442,9 @@ static bool load_s19(Machine *m, FILE *file, const char *name)
                 error = "S1 data crosses $FFFF";
             else {
                 memcpy(m->memory + addr, record + 3, size);
-                memset(m->rom + addr, 1, size);
+                for (unsigned i = 0; i < 2; i++)
+                    if (addr <= 0xfffe + i && 0xfffe + i < addr + size)
+                        vector[i] = true;
                 records++;
             }
             break;
@@ -2467,26 +2472,36 @@ static bool load_s19(Machine *m, FILE *file, const char *name)
         perror(name);
         return false;
     }
-    if (!m->rom[0xfffe] || !m->rom[0xffff]) {
-        fprintf(stderr, "%s: missing reset vector at $FFFE/$FFFF\n", name);
-        return false;
-    }
     return true;
 }
 
-static bool load_rom(Machine *m, const char *name)
+static bool load_images(Machine *m, int count, char **names)
 {
-    FILE *file = fopen(name, "rb");
-    if (file == NULL) {
-        perror(name);
+    bool vector[2] = {false, false};
+    m->rom_base = sizeof m->memory;
+    for (int i = 0; i < count; i++) {
+        const char *name = names[i];
+        const char *ext = strrchr(name, '.');
+        bool s19 = ext && (strcmp(ext, ".s19") == 0 || strcmp(ext, ".S19") == 0);
+        if (!s19 && count > 1) {
+            fprintf(stderr, "%s: multiple inputs must all be S19 files\n", name);
+            return false;
+        }
+        FILE *file = fopen(name, "rb");
+        if (file == NULL) {
+            perror(name);
+            return false;
+        }
+        bool ok = s19 ? load_s19(m, file, name, vector) : load_bin(m, file, name);
+        fclose(file);
+        if (!s19 || !ok)
+            return ok;
+    }
+    if (!vector[0] || !vector[1]) {
+        fprintf(stderr, "missing reset vector at $FFFE/$FFFF\n");
         return false;
     }
-
-    const char *ext = strrchr(name, '.');
-    bool s19 = ext && (strcmp(ext, ".s19") == 0 || strcmp(ext, ".S19") == 0);
-    bool ok = s19 ? load_s19(m, file, name) : load_bin(m, file, name);
-    fclose(file);
-    return ok;
+    return true;
 }
 
 static bool trace_mode(const char *arg, TraceMode *mode)
@@ -2555,8 +2570,8 @@ int main(int argc, char **argv)
         argv++;
         argc--;
     }
-    if (argc != 2 || argv[1][0] == '-') {
-        fprintf(stderr, "usage: sim6800z [--cpu-clock=Hz] [--acia-base=addr] [--acia-clock=Hz] [--pia-base=addr] [--console=acia|pia] [--local-echo] [--7bit] [--cpu=mc6800|mb8861] [--level=1|2|3|4] [--trace=insn|events|phases|none] ROM.bin|ROM.s19\n");
+    if (argc < 2 || argv[1][0] == '-') {
+        fprintf(stderr, "usage: sim6800z [--cpu-clock=Hz] [--acia-base=addr] [--acia-clock=Hz] [--pia-base=addr] [--console=acia|pia] [--local-echo] [--7bit] [--cpu=mc6800|mb8861] [--level=1|2|3|4] [--trace=insn|events|phases|none] ROM.bin|FILE.s19 [FILE.s19 ...]\n");
         return 1;
     }
     memcpy(instructions, model, sizeof instructions);
@@ -2564,7 +2579,7 @@ int main(int argc, char **argv)
         if ((unsigned)(opcode_levels[i] - '0') > m.level)
             instructions[i].step = NULL;
     m.cpu.instructions = instructions;
-    if (!load_rom(&m, argv[1]))
+    if (!load_images(&m, argc - 1, argv + 1))
         return 1;
 
     bool have_pia = m.pia_base < 65536;
