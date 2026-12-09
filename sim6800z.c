@@ -25,14 +25,17 @@ typedef struct {
 } AluOut;
 
 typedef struct Instruction Instruction;
+typedef struct Machine Machine;
+typedef struct Slot Slot;
 
-typedef struct {
+struct Slot {
+    void (*step)(Machine *, Slot *, unsigned);
     const Instruction *insn;
     bool active;
     uint16_t address;
     uint8_t bytes[4], size;
     AluOut alu;
-} Slot;
+};
 
 enum { PHASE_PLAN_SIZE = 32 };
 
@@ -64,7 +67,7 @@ typedef struct {
     bool insn_pending;
 } Trace;
 
-typedef struct {
+struct Machine {
     Cpu cpu;
     Trace trace;
     uint8_t memory[65536];
@@ -73,7 +76,7 @@ typedef struct {
     Phase phase;
     bool stopped;
     uint8_t status;
-} Machine;
+};
 
 static void format_ccr(char out[7], uint8_t cc)
 {
@@ -743,7 +746,7 @@ static void reserve_instruction(Cpu *c, unsigned tick, const Instruction *insn)
     }
 }
 
-static void run_phase_jobs(Machine *m, PhasePlan *plan)
+static inline void run_phase_jobs(Machine *m, PhasePlan *plan)
 {
     unsigned first = plan->jobs[0];
     if (!first)
@@ -754,10 +757,10 @@ static void run_phase_jobs(Machine *m, PhasePlan *plan)
     plan->jobs[1] = 0;
 
     Slot *s = &m->cpu.slots[first & 1];
-    s->insn->step(m, s, first >> 1);
+    s->step(m, s, first >> 1);
     if (second) {
         s = &m->cpu.slots[second & 1];
-        s->insn->step(m, s, second >> 1);
+        s->step(m, s, second >> 1);
     }
 }
 
@@ -840,7 +843,10 @@ static inline bool run_cycle(Machine *m, bool trace)
         c->current ^= 1;
         Slot *s = &c->slots[c->current];
         assert(!s->active);
-        *s = (Slot){ .insn = insn, .active = true, .bytes = { opcode }, .size = 1 };
+        *s = (Slot){
+            .step = insn->step, .insn = insn, .active = true,
+            .bytes = { opcode }, .size = 1
+        };
         reserve_instruction(c, tick + 1, insn);
         if (trace && t->mode == TRACE_INSN) {
             t->insn_addr = addr;
