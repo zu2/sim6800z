@@ -29,8 +29,12 @@ check_trace()
                     rom=$1
                     set --
                     case ${rom##*/} in
-                        *-pia-stop.s19) set -- --pia-base=0x80 --cpu-clock=6000 ;;
+                        *-pia-stop.s19) set -- --memio --pia-base=0x80 --cpu-clock=6000 ;;
+                        *-no-memio.s19) set -- --no-memio ;;
                     esac
+                    if [ -f "${rom%.s19}.stdin" ]; then
+                        exec < "${rom%.s19}.stdin"
+                    fi
                     "$sim" "$@" "$rom"
                 ) > "$tmp/stdout" 2> "$tmp/stderr" || status=$?
             else
@@ -42,7 +46,7 @@ check_trace()
             lines=$(wc -l < "$3")
             limit=$((lines + 10))
             if [ -f "${1%.s19}.stdin" ]; then
-                "$sim" --acia-base=0x8000 --cpu-clock=750000 --acia-clock=750000 \
+                "$sim" --memio --acia-base=0x8000 --cpu-clock=750000 --acia-clock=750000 \
                     --level=4 --trace="$2" "$1" < "${1%.s19}.stdin" > "$tmp/stdout" 2> "$tmp/pipe" &
             else
                 "$sim" --level=4 --trace="$2" "$1" > "$tmp/stdout" 2> "$tmp/pipe" &

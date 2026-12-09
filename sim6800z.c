@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/ioctl.h>
 
 #include "acia.h"
 #include "pia.h"
@@ -86,7 +87,9 @@ struct Machine {
     Acia acia;
     MikbugPia mikbug;
     unsigned pia_base;  /* 65536 when absent */
-    uint64_t cycle;
+    uint64_t cycle, insn_cycle;
+    bool memio;
+    uint8_t print_high;
     Phase phase;
     bool stopped;
     uint8_t status;
@@ -157,7 +160,8 @@ static void trace_bus(Machine *m, char rw, uint16_t addr, uint8_t data)
 
 static bool peek8(const Machine *m, uint16_t addr, uint8_t *value)
 {
-    if ((unsigned)addr - m->pia_base < 4 || addr == 0xfeff || acia_selected(&m->acia, addr))
+    if ((unsigned)addr - m->pia_base < 4 ||
+        (m->memio && (addr >= 0xfefd && addr <= 0xfeff)) || acia_selected(&m->acia, addr))
         return false;
     *value = m->memory[addr];
     return true;
@@ -166,7 +170,24 @@ static bool peek8(const Machine *m, uint16_t addr, uint8_t *value)
 static uint8_t bus_read8(Machine *m, uint16_t addr)
 {
     uint8_t value = m->memory[addr];
-    if (acia_selected(&m->acia, addr)) {
+    if (m->memio && addr == 0xfefd) {
+        int bytes;
+        value = ioctl(STDIN_FILENO, FIONREAD, &bytes) == 0 && bytes > 0;
+    } else if (m->memio && addr == 0xfefe) {
+        struct pollfd fd = { STDIN_FILENO, POLLIN, 0 };
+        ssize_t n = -1;
+        if (!interrupted && poll(&fd, 1, -1) > 0)
+            n = read(fd.fd, &value, 1);
+        if (n <= 0) {
+            value = 0xff;
+            if (n < 0 && !interrupted) {
+                perror("stdin");
+                m->status = 1;
+                m->stopped = true;
+            }
+        } else
+            value &= console_mask;
+    } else if (acia_selected(&m->acia, addr)) {
         value = acia_read(&m->acia, addr - m->acia.base, m->cycle);
         m->cpu.irq_low = (acia_status(&m->acia) & 0x80) != 0;
     } else if ((unsigned)addr - m->pia_base < 4) {
@@ -183,7 +204,25 @@ static uint8_t bus_read8(Machine *m, uint16_t addr)
 static void bus_write8(Machine *m, uint16_t addr, uint8_t value)
 {
     trace_bus(m, 'W', addr, value);
-    if (addr == 0xfeff) {
+    if (m->memio && addr == 0xfefc) {
+        m->print_high = value;
+    } else if (m->memio && (addr == 0xfefb || addr == 0xfefd || addr == 0xfefe)) {
+        int result;
+        if (addr == 0xfefb)
+            result = printf("CPU cycles = %" PRIu64 "\n", m->insn_cycle);
+        else if (addr == 0xfefd) {
+            int number = (m->print_high << 8) | value;
+            if (number >= 0x8000)
+                number -= 0x10000;
+            result = printf("%d\n", number);
+        } else
+            result = putchar(value & console_mask);
+        if (result < 0 || fflush(stdout) == EOF) {
+            perror("stdout");
+            m->status = 1;
+            m->stopped = true;
+        }
+    } else if (m->memio && addr == 0xfeff) {
         m->status = value;
         m->stopped = true;
     } else if (acia_selected(&m->acia, addr)) {
@@ -2285,6 +2324,8 @@ static inline bool run_cycle(Machine *m, bool trace)
             return false;
         }
 
+        /* Reset reads the vector in cycles 1 and 2. */
+        m->insn_cycle = m->cycle - 3;
         c->current ^= 1;
         Slot *s = &c->slots[c->current];
         assert(!s->active);
@@ -2524,6 +2565,7 @@ int main(int argc, char **argv)
     Machine m = {0};
     Acia *a = &m.acia;
     m.pia_base = 65536;
+    int memio = -1;
     bool local_echo = false;
     enum { AUTO, ACIA, PIA } console = AUTO;
     a->cpu_hz = 1000000;
@@ -2549,18 +2591,20 @@ int main(int argc, char **argv)
             if (!number(argv[1] + 13, UINT_MAX, &a->clock_hz) || !a->clock_hz)
                 break;
         } else if (!strncmp(argv[1], "--acia-base=", 12)) {
-            if (!number(argv[1] + 12, 0xfffe, &a->base) ||
-                a->base == 0xfefe || a->base == 0xfeff)
+            if (!number(argv[1] + 12, 0xfffe, &a->base))
                 break;
             a->enabled = true;
         } else if (!strncmp(argv[1], "--pia-base=", 11)) {
-            if (!number(argv[1] + 11, 0xfffc, &m.pia_base) ||
-                0xfeffu - m.pia_base < 4)
+            if (!number(argv[1] + 11, 0xfffc, &m.pia_base))
                 break;
         } else if (!strcmp(argv[1], "--console=acia"))
             console = ACIA;
         else if (!strcmp(argv[1], "--console=pia"))
             console = PIA;
+        else if (!strcmp(argv[1], "--memio"))
+            memio = 1;
+        else if (!strcmp(argv[1], "--no-memio"))
+            memio = 0;
         else if (!strcmp(argv[1], "--7bit"))
             console_mask = 0x7f;
         else if (!strcmp(argv[1], "--local-echo"))
@@ -2571,7 +2615,7 @@ int main(int argc, char **argv)
         argc--;
     }
     if (argc < 2 || argv[1][0] == '-') {
-        fprintf(stderr, "usage: sim6800z [--cpu-clock=Hz] [--acia-base=addr] [--acia-clock=Hz] [--pia-base=addr] [--console=acia|pia] [--local-echo] [--7bit] [--cpu=mc6800|mb8861] [--level=1|2|3|4] [--trace=insn|events|phases|none] ROM.bin|FILE.s19 [FILE.s19 ...]\n");
+        fprintf(stderr, "usage: sim6800z [--cpu-clock=Hz] [--acia-base=addr] [--acia-clock=Hz] [--pia-base=addr] [--console=acia|pia] [--memio|--no-memio] [--local-echo] [--7bit] [--cpu=mc6800|mb8861] [--level=1|2|3|4] [--trace=insn|events|phases|none] ROM.bin|FILE.s19 [FILE.s19 ...]\n");
         return 1;
     }
     memcpy(instructions, model, sizeof instructions);
@@ -2583,6 +2627,12 @@ int main(int argc, char **argv)
         return 1;
 
     bool have_pia = m.pia_base < 65536;
+    m.memio = memio < 0 ? !a->enabled && !have_pia : memio != 0;
+    if (m.memio && ((a->enabled && a->base <= 0xfeff && a->base + 1 >= 0xfefb) ||
+                    (have_pia && m.pia_base <= 0xfeff && m.pia_base + 3 >= 0xfefb))) {
+        fputs("device overlaps memio addresses\n", stderr);
+        return 1;
+    }
     if ((console == ACIA && !a->enabled) || (console == PIA && !have_pia)) {
         fputs("selected console device is absent\n", stderr);
         return 1;
@@ -2600,7 +2650,7 @@ int main(int argc, char **argv)
     a->console = a->enabled && !m.mikbug.tty.connected;
     if (a->enabled)
         a->page[a->base >> 8] = a->page[(a->base + 1) >> 8] = true;
-    if (a->enabled || have_pia) {
+    if (a->enabled || have_pia || m.memio) {
         if (!open_tty(local_echo)) {
             perror("stdin");
             return 1;
