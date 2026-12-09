@@ -34,7 +34,12 @@ check_trace()
         *)
             lines=$(wc -l < "$3")
             limit=$((lines + 10))
-            "$sim" --level=4 --trace="$2" "$1" > "$tmp/stdout" 2> "$tmp/pipe" &
+            if [ -f "${1%.s19}.stdin" ]; then
+                "$sim" --acia-base=0x8000 --cpu-clock=750000 --acia-clock=750000 \
+                    --level=4 --trace="$2" "$1" < "${1%.s19}.stdin" > "$tmp/stdout" 2> "$tmp/pipe" &
+            else
+                "$sim" --level=4 --trace="$2" "$1" > "$tmp/stdout" 2> "$tmp/pipe" &
+            fi
             pid=$!
             head -n "$limit" < "$tmp/pipe" > "$tmp/output"
             if [ "$(wc -l < "$tmp/output")" -eq "$limit" ]; then
@@ -47,7 +52,9 @@ check_trace()
             head -n "$lines" "$tmp/output" > "$tmp/actual.trace"
             ;;
     esac
-    if [ -s "$tmp/stdout" ]; then
+    if [ -f "${1%.s19}.stdout" ]; then
+        cmp "${1%.s19}.stdout" "$tmp/stdout" || return 1
+    elif [ -s "$tmp/stdout" ]; then
         cat "$tmp/stdout" >&2
         return 1
     fi

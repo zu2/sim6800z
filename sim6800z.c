@@ -1,8 +1,12 @@
 #include <assert.h>
+#include <inttypes.h>
+#include <limits.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+
+#include "acia.h"
 
 enum {
     C = 1u << 0,
@@ -74,7 +78,8 @@ struct Machine {
     Trace trace;
     uint8_t memory[65536];
     uint8_t rom[65536];
-    unsigned long cycle;
+    Acia acia;
+    uint64_t cycle;
     Phase phase;
     bool stopped;
     uint8_t status;
@@ -106,7 +111,7 @@ static void trace_phase(const Machine *m)
         (t->mode != TRACE_EVENTS || (!t->rw && !changed(r, &t->before))))
         return;
 
-    fprintf(stderr, "%06lu %-5s ", m->cycle, m->phase == PHI1 ? "phi1" : "phi2");
+    fprintf(stderr, "%06" PRIu64 " %-5s ", m->cycle, m->phase == PHI1 ? "phi1" : "phi2");
     if (t->rw) {
         fprintf(stderr, "%04X %02X %c  1   %c     ", (unsigned)t->addr,
                (unsigned)t->data, t->rw, t->fetch ? 'F' : '-');
@@ -145,7 +150,7 @@ static void trace_bus(Machine *m, char rw, uint16_t addr, uint8_t data)
 
 static bool peek8(const Machine *m, uint16_t addr, uint8_t *value)
 {
-    if (addr == 0xfeff)
+    if (addr == 0xfeff || acia_selected(&m->acia, addr))
         return false;
     *value = m->memory[addr];
     return true;
@@ -154,6 +159,8 @@ static bool peek8(const Machine *m, uint16_t addr, uint8_t *value)
 static uint8_t bus_read8(Machine *m, uint16_t addr)
 {
     uint8_t value = m->memory[addr];
+    if (acia_selected(&m->acia, addr))
+        value = acia_read(&m->acia, addr - m->acia.base, m->cycle);
     trace_bus(m, 'R', addr, value);
     return value;
 }
@@ -164,6 +171,8 @@ static void bus_write8(Machine *m, uint16_t addr, uint8_t value)
     if (addr == 0xfeff) {
         m->status = value;
         m->stopped = true;
+    } else if (acia_selected(&m->acia, addr)) {
+        acia_write(&m->acia, addr - m->acia.base, value, m->cycle);
     } else if (!m->rom[addr]) {
         m->memory[addr] = value;
     }
@@ -2233,6 +2242,17 @@ static inline bool run_cycle(Machine *m, bool trace)
 static inline bool run(Machine *m, bool trace)
 {
     while (!m->stopped) {
+        if (m->cycle >= m->acia.due) {
+            if (!acia_service(&m->acia, m->cycle)) {
+                perror("ACIA");
+                m->status = 1;
+                return false;
+            }
+        }
+        if (interrupted) {
+            m->status = 128 + interrupted;
+            return false;
+        }
         if (!run_cycle(m, trace))
             return false;
     }
@@ -2402,6 +2422,11 @@ static bool trace_mode(const char *arg, TraceMode *mode)
 int main(int argc, char **argv)
 {
     Machine m = {0};
+    Acia *a = &m.acia;
+    a->cpu_hz = 1000000;
+    a->clock_hz = 153600;
+    a->control = 3;
+    a->due = a->input_due = a->rx_due = a->tx_due = UINT64_MAX;
     Instruction instructions[256];
     const Instruction *model = mc6800_instructions;
     m.trace.mode = TRACE_NONE;
@@ -2414,13 +2439,24 @@ int main(int argc, char **argv)
         else if (strncmp(argv[1], "--level=", 8) == 0 &&
                  argv[1][8] >= '1' && argv[1][8] <= '4' && !argv[1][9])
             m.level = (unsigned)(argv[1][8] - '0');
-        else if (!trace_mode(argv[1], &m.trace.mode))
+        else if (!strncmp(argv[1], "--cpu-clock=", 12)) {
+            if (!number(argv[1] + 12, UINT_MAX, &a->cpu_hz) || !a->cpu_hz)
+                break;
+        } else if (!strncmp(argv[1], "--acia-clock=", 13)) {
+            if (!number(argv[1] + 13, UINT_MAX, &a->clock_hz) || !a->clock_hz)
+                break;
+        } else if (!strncmp(argv[1], "--acia-base=", 12)) {
+            if (!number(argv[1] + 12, 0xfffe, &a->base) ||
+                a->base == 0xfefe || a->base == 0xfeff)
+                break;
+            a->enabled = true;
+        } else if (!trace_mode(argv[1], &m.trace.mode))
             break;
         argv++;
         argc--;
     }
     if (argc != 2 || argv[1][0] == '-') {
-        fprintf(stderr, "usage: sim6800z [--cpu=mc6800|mb8861] [--level=1|2|3|4] [--trace=insn|events|phases|none] ROM.bin|ROM.s19\n");
+        fprintf(stderr, "usage: sim6800z [--cpu-clock=Hz] [--acia-base=addr] [--acia-clock=Hz] [--cpu=mc6800|mb8861] [--level=1|2|3|4] [--trace=insn|events|phases|none] ROM.bin|ROM.s19\n");
         return 1;
     }
     memcpy(instructions, model, sizeof instructions);
@@ -2430,6 +2466,14 @@ int main(int argc, char **argv)
     m.cpu.instructions = instructions;
     if (!load_rom(&m, argv[1]))
         return 1;
+
+    if (a->enabled) {
+        a->page[a->base >> 8] = a->page[(a->base + 1) >> 8] = true;
+        if (!open_tty()) {
+            perror("stdin");
+            return 1;
+        }
+    }
 
     if (m.trace.mode == TRACE_INSN)
         fputs("PC    BYTES        INSTRUCTION  A  B  IX   SP   CCR\n", stderr);
