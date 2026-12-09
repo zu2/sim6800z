@@ -713,6 +713,50 @@ static void ldx_imm(Machine *m, Slot *s, unsigned phase)
     }
 }
 
+static void tab_tba(Machine *m, Slot *s, unsigned phase)
+{
+    Registers *r = &m->cpu.r;
+    switch (phase) {
+    case PHI2_END_AT(2):
+        (void)bus_read8(m, r->pc);
+        s->alu.value = s->bytes[0] == 0x16 ? r->a : r->b;
+        s->alu.flags = nz(s->alu.value);
+        request_fetch(&m->cpu, r->pc);
+        break;
+    case PHI2_END_AT(3):
+        if (s->bytes[0] == 0x16)
+            r->b = s->alu.value;
+        else
+            r->a = s->alu.value;
+        break;
+    case PHI1_AT(4):
+        write_ccr(m, N | Z | V, s->alu.flags);
+        s->active = false;
+        break;
+    default:
+        assert(0);
+    }
+}
+
+static void set_clear_flag(Machine *m, Slot *s, unsigned phase)
+{
+    static const uint8_t masks[] = { V, C, I };
+    uint8_t mask;
+    switch (phase) {
+    case PHI2_END_AT(2):
+        (void)bus_read8(m, m->cpu.r.pc);
+        request_fetch(&m->cpu, m->cpu.r.pc);
+        break;
+    case PHI1_AT(3):
+        mask = masks[(s->bytes[0] - 0x0a) >> 1];
+        write_ccr(m, mask, (s->bytes[0] & 1) ? mask : 0);
+        s->active = false;
+        break;
+    default:
+        assert(0);
+    }
+}
+
 static void inx_dex(Machine *m, Slot *s, unsigned phase)
 {
     Registers *r = &m->cpu.r;
@@ -751,6 +795,28 @@ static void ins_des(Machine *m, Slot *s, unsigned phase)
             r->sp++;
         else
             r->sp--;
+        break;
+    case PHI2_END_AT(4):
+        request_fetch(&m->cpu, r->pc);
+        s->active = false;
+        break;
+    default:
+        assert(0);
+    }
+}
+
+static void tsx_txs(Machine *m, Slot *s, unsigned phase)
+{
+    Registers *r = &m->cpu.r;
+    switch (phase) {
+    case PHI2_END_AT(2):
+        (void)bus_read8(m, r->pc);
+        break;
+    case PHI2_END_AT(3):
+        if (s->bytes[0] == 0x30)
+            r->ix = (uint16_t)(r->sp + 1);
+        else
+            r->sp = (uint16_t)(r->ix - 1);
         break;
     case PHI2_END_AT(4):
         request_fetch(&m->cpu, r->pc);
@@ -1025,9 +1091,16 @@ static const Instruction mc6800_instructions[256] = {
     {0}, {0}, {0}, {0},
     { "INX",  1, OPERAND_PLAIN, inx_dex, inx_dex_timing, PHI2_END_AT(5) },
     { "DEX",  1, OPERAND_PLAIN, inx_dex, inx_dex_timing, PHI2_END_AT(5) },
-    {0}, {0}, {0}, {0}, {0}, {0},
+    { "CLV",  1, OPERAND_PLAIN, set_clear_flag, set_clear_flag_timing, PHI2_END_AT(3) },
+    { "SEV",  1, OPERAND_PLAIN, set_clear_flag, set_clear_flag_timing, PHI2_END_AT(3) },
+    { "CLC",  1, OPERAND_PLAIN, set_clear_flag, set_clear_flag_timing, PHI2_END_AT(3) },
+    { "SEC",  1, OPERAND_PLAIN, set_clear_flag, set_clear_flag_timing, PHI2_END_AT(3) },
+    { "CLI",  1, OPERAND_PLAIN, set_clear_flag, set_clear_flag_timing, PHI2_END_AT(3) },
+    { "SEI",  1, OPERAND_PLAIN, set_clear_flag, set_clear_flag_timing, PHI2_END_AT(3) },
     /* 10–1F */
-    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
+    {0}, {0}, {0}, {0}, {0}, {0},
+    { "TAB",  1, OPERAND_PLAIN, tab_tba, tab_tba_timing, PHI2_END_AT(3) },
+    { "TBA",  1, OPERAND_PLAIN, tab_tba, tab_tba_timing, PHI2_END_AT(3) },
     {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
     /* 20–2F */
     { "BRA",  2, OPERAND_RELATIVE, branch, branch_timing, PHI2_END_AT(5) },
@@ -1047,12 +1120,12 @@ static const Instruction mc6800_instructions[256] = {
     { "BGT",  2, OPERAND_RELATIVE, branch, branch_timing, PHI2_END_AT(5) },
     { "BLE",  2, OPERAND_RELATIVE, branch, branch_timing, PHI2_END_AT(5) },
     /* 30–3F */
-    {0},
+    { "TSX",  1, OPERAND_PLAIN, tsx_txs, tsx_txs_timing, PHI2_END_AT(5) },
     { "INS",  1, OPERAND_PLAIN, ins_des, ins_des_timing, PHI2_END_AT(5) },
     { "PULA", 1, OPERAND_PLAIN, pull_acc, pull_acc_timing, PHI2_END_AT(5) },
     { "PULB", 1, OPERAND_PLAIN, pull_acc, pull_acc_timing, PHI2_END_AT(5) },
     { "DES",  1, OPERAND_PLAIN, ins_des, ins_des_timing, PHI2_END_AT(5) },
-    {0},
+    { "TXS",  1, OPERAND_PLAIN, tsx_txs, tsx_txs_timing, PHI2_END_AT(5) },
     { "PSHA", 1, OPERAND_PLAIN, push_acc, push_acc_timing, PHI2_END_AT(5) },
     { "PSHB", 1, OPERAND_PLAIN, push_acc, push_acc_timing, PHI2_END_AT(5) },
     {0},
@@ -1141,9 +1214,16 @@ static const Instruction mb8861_instructions[256] = {
     {0}, {0}, {0}, {0},
     { "INX",  1, OPERAND_PLAIN, inx_dex, inx_dex_timing, PHI2_END_AT(5) },
     { "DEX",  1, OPERAND_PLAIN, inx_dex, inx_dex_timing, PHI2_END_AT(5) },
-    {0}, {0}, {0}, {0}, {0}, {0},
+    { "CLV",  1, OPERAND_PLAIN, set_clear_flag, set_clear_flag_timing, PHI2_END_AT(3) },
+    { "SEV",  1, OPERAND_PLAIN, set_clear_flag, set_clear_flag_timing, PHI2_END_AT(3) },
+    { "CLC",  1, OPERAND_PLAIN, set_clear_flag, set_clear_flag_timing, PHI2_END_AT(3) },
+    { "SEC",  1, OPERAND_PLAIN, set_clear_flag, set_clear_flag_timing, PHI2_END_AT(3) },
+    { "CLI",  1, OPERAND_PLAIN, set_clear_flag, set_clear_flag_timing, PHI2_END_AT(3) },
+    { "SEI",  1, OPERAND_PLAIN, set_clear_flag, set_clear_flag_timing, PHI2_END_AT(3) },
     /* 10–1F */
-    {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
+    {0}, {0}, {0}, {0}, {0}, {0},
+    { "TAB",  1, OPERAND_PLAIN, tab_tba, tab_tba_timing, PHI2_END_AT(3) },
+    { "TBA",  1, OPERAND_PLAIN, tab_tba, tab_tba_timing, PHI2_END_AT(3) },
     {0}, {0}, {0}, {0}, {0}, {0}, {0}, {0},
     /* 20–2F */
     { "BRA",  2, OPERAND_RELATIVE, branch, branch_timing, PHI2_END_AT(5) },
@@ -1163,12 +1243,12 @@ static const Instruction mb8861_instructions[256] = {
     { "BGT",  2, OPERAND_RELATIVE, branch, branch_timing, PHI2_END_AT(5) },
     { "BLE",  2, OPERAND_RELATIVE, branch, branch_timing, PHI2_END_AT(5) },
     /* 30–3F */
-    {0},
+    { "TSX",  1, OPERAND_PLAIN, tsx_txs, tsx_txs_timing, PHI2_END_AT(5) },
     { "INS",  1, OPERAND_PLAIN, ins_des, ins_des_timing, PHI2_END_AT(5) },
     { "PULA", 1, OPERAND_PLAIN, pull_acc, pull_acc_timing, PHI2_END_AT(5) },
     { "PULB", 1, OPERAND_PLAIN, pull_acc, pull_acc_timing, PHI2_END_AT(5) },
     { "DES",  1, OPERAND_PLAIN, ins_des, ins_des_timing, PHI2_END_AT(5) },
-    {0},
+    { "TXS",  1, OPERAND_PLAIN, tsx_txs, tsx_txs_timing, PHI2_END_AT(5) },
     { "PSHA", 1, OPERAND_PLAIN, push_acc, push_acc_timing, PHI2_END_AT(5) },
     { "PSHB", 1, OPERAND_PLAIN, push_acc, push_acc_timing, PHI2_END_AT(5) },
     {0},

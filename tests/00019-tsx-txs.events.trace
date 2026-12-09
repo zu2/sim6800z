@@ -1,0 +1,21 @@
+CYCLE  PHASE AB   DB RW VMA FETCH PC   ACCA ACCB IX   SP   CCR
+000001 phi2  FFFE FF R  1   -     ---- 00   00   0000 0000 | IZ   |
+000002 phi2  FFFF 00 R  1   -     FF00 00   00   0000 0000 | IZ   |
+000003 phi2  FF00 8E R  1   F     FF01 00   00   0000 0000 | IZ   |
+000004 phi2  FF01 00 R  1   -     FF01 00   00   0000 0000 | IZ   |
+000005 phi2  FF02 FF R  1   -     FF01 00   00   0000 00FF | IZ   |
+000006 phi2  FF03 30 R  1   F     FF04 00   00   0000 00FF | IZ   |
+000007 phi1  ---- -- -  -   -     FF04 00   00   0000 00FF | I    |
+000007 phi2  FF04 CE R  1   -     FF04 00   00   0000 00FF | I    |
+000008 phi2  ---- -- -  -   -     FF04 00   00   0100 00FF | I    |
+000010 phi2  FF04 CE R  1   F     FF05 00   00   0100 00FF | I    |
+000011 phi2  FF05 00 R  1   -     FF05 00   00   0000 00FF | I    |
+000012 phi2  FF06 00 R  1   -     FF05 00   00   0000 00FF | I    |
+000013 phi1  ---- -- -  -   -     FF05 00   00   0000 00FF | IZ   |
+000013 phi2  FF07 35 R  1   F     FF08 00   00   0000 00FF | IZ   |
+000014 phi2  FF08 B7 R  1   -     FF08 00   00   0000 00FF | IZ   |
+000015 phi2  ---- -- -  -   -     FF08 00   00   0000 FFFF | IZ   |
+000017 phi2  FF08 B7 R  1   F     FF09 00   00   0000 FFFF | IZ   |
+000018 phi2  FF09 FE R  1   -     FF09 00   00   0000 FFFF | IZ   |
+000019 phi2  FF0A FF R  1   -     FF0B 00   00   0000 FFFF | IZ   |
+000021 phi2  FEFF 00 W  1   -     FF0B 00   00   0000 FFFF | IZ   |
