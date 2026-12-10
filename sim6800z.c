@@ -42,7 +42,7 @@ struct Slot {
     uint16_t address;
     uint8_t bytes[4], size;
     AluOut alu;
-    uint8_t cc_mask;
+    uint8_t cc_mask, operand_high;
 };
 
 enum { PHASE_PLAN_SIZE = 32 };
@@ -1433,6 +1433,48 @@ static void adx_imm(Machine *m, Slot *s, unsigned phase)
     }
 }
 
+// Our best guess for ADX phase timing.
+static void adx_ext(Machine *m, Slot *s, unsigned phase)
+{
+    Registers *r = &m->cpu.r;
+    switch (phase) {
+    case PHI2_END_AT(2):
+        s->address = (uint16_t)fetch_operand(m, s, r->pc) << 8;
+        break;
+    case PHI2_END_AT(3):
+        s->address |= fetch_operand(m, s, (uint16_t)(r->pc + 1));
+        r->pc += 2;
+        break;
+    case PHI2_END_AT(4):
+        s->operand_high = bus_read8(m, s->address);
+        break;
+    case PHI2_END_AT(5):
+        s->alu.value = bus_read8(m, (uint16_t)(s->address + 1));
+        break;
+    case PHI2_END_AT(6):
+        s->alu = add8((uint8_t)r->ix, s->alu.value, 0);
+        break;
+    case PHI2_END_AT(7): {
+        AluOut low = s->alu;
+        r->ix = (r->ix & 0xff00) | low.value;
+        s->alu = add8((uint8_t)(r->ix >> 8), s->operand_high, !!(low.flags & C));
+        if (!(low.flags & Z))
+            s->alu.flags &= ~Z;
+        request_fetch(&m->cpu, r->pc);
+        break;
+    }
+    case PHI2_END_AT(8):
+        r->ix = ((uint16_t)s->alu.value << 8) | (r->ix & 0xff);
+        break;
+    case PHI1_AT(9):
+        write_ccr(m, N | Z | V | C, s->alu.flags);
+        s->active = false;
+        break;
+    default:
+        assert(0);
+    }
+}
+
 static void ins_des(Machine *m, Slot *s, unsigned phase)
 {
     Registers *r = &m->cpu.r;
@@ -2202,7 +2244,7 @@ static const Instruction mb8861_instructions[256] = {
     ALU_EXT(ANDB), ALU_EXT(BITB), ALU_EXT(LDAB),
     { "STAB", 3, OPERAND_PLAIN, st_ext, st_ext_timing, PHI2_END_AT(6) },
     ALU_EXT(EORB), ALU_EXT(ADCB), ALU_EXT(ORAB), ALU_EXT(ADDB),
-    {0}, {0},
+    { "ADX",  3, OPERAND_PLAIN, adx_ext, adx_ext_timing, PHI2_END_AT(8) }, {0},
     { "LDX",  3, OPERAND_PLAIN, ld16_ext, ld16_ext_timing, PHI2_END_AT(6) },
     { "STX",  3, OPERAND_PLAIN, st16_ext, st16_ext_timing, PHI2_END_AT(7) },
 };
@@ -2807,7 +2849,7 @@ int main(int argc, char **argv)
     memcpy(instructions, model, sizeof instructions);
     for (unsigned i = 0; i < 256; i++) {
         // ADX is a documented MB8861 instruction.
-        if (model == mb8861_instructions && i == 0xec)
+        if (model == mb8861_instructions && (i == 0xec || i == 0xfc))
             continue;
         if ((unsigned)(opcode_levels[i] - '0') > m.level)
             instructions[i].step = NULL;
