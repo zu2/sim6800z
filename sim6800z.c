@@ -71,7 +71,6 @@ typedef struct {
     uint16_t addr;
     uint8_t data;
     bool fetch;
-    bool pc_valid;
     Registers before;
     Registers insn;
     uint16_t insn_addr;
@@ -130,10 +129,7 @@ static void trace_phase(const Machine *m)
         fprintf(stderr, "---- -- -  -   -     ");
     }
 
-    if (t->pc_valid)
-        fprintf(stderr, "%04X ", (unsigned)r->pc);
-    else
-        fprintf(stderr, "---- ");
+    fprintf(stderr, "%04X ", (unsigned)r->pc);
 
     char flags[7];
     format_ccr(flags, r->cc);
@@ -2776,7 +2772,8 @@ int main(int argc, char **argv)
     else if (m.trace.mode != TRACE_NONE)
         fputs("CYCLE  PHASE AB   DB RW VMA FETCH PC   ACCA ACCB IX   SP   CCR\n", stderr);
 
-    /* Deterministic power-on CCR matching the reference model's seed. */
+    /* Deterministic power-on register values from the reference model. */
+    m.cpu.r.pc = 0xff00;
     m.cpu.r.cc = I | Z;
     const bool trace = m.trace.mode != TRACE_NONE;
     m.cycle = 1;
@@ -2791,11 +2788,9 @@ int main(int argc, char **argv)
     trace_phase(&m);
     begin_phase(&m, PHI2_END, trace);
     uint8_t lo = bus_read8(&m, 0xffff);
-    m.cpu.r.pc = ((uint16_t)hi << 8) | lo;
-    m.trace.pc_valid = true;
     trace_phase(&m);
 
-    request_fetch(&m.cpu, m.cpu.r.pc);
+    request_fetch(&m.cpu, ((uint16_t)hi << 8) | lo);
     if (phase || m.trace.mode == TRACE_EVENTS || m.trace.mode == TRACE_PHASES) {
         m.cpu.plan[((unsigned)m.cycle * 2 + 3) & (PHASE_PLAN_SIZE - 1)].fetch = true;
         if (!run(&m, trace))
