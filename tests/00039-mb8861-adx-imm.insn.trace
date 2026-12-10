@@ -1,0 +1,13 @@
+PC    BYTES        INSTRUCTION  A  B  IX   SP   CCR
+1000  86 31        LDAA #$31    00 00 0000 0000 | IZ   |
+1002  06           TAP          31 00 0000 0000 | I    |
+1003  CE 00 42     LDX #$0042   31 00 0000 0000 |HI   C|
+1006  EC FF        ADX #$FF     31 00 0042 0000 |HI   C|
+1008  CE 7F FF     LDX #$7FFF   31 00 0141 0000 |HI    |
+100B  EC 01        ADX #$01     31 00 7FFF 0000 |HI    |
+100D  CE FF FF     LDX #$FFFF   31 00 8000 0000 |HI NV |
+1010  EC 01        ADX #$01     31 00 FFFF 0000 |HI N  |
+1012  CE 00 00     LDX #$0000   31 00 0000 0000 |HIZ  C|
+1015  EC 00        ADX #$00     31 00 0000 0000 |HIZ  C|
+1017  4F           CLRA         31 00 0000 0000 |HIZ   |
+1018  B7 FE FF     STAA $FEFF   00 00 0000 0000 |HIZ   |

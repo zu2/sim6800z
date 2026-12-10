@@ -49,7 +49,12 @@ check_trace()
                 "$sim" --memio --acia-base=0x8000 --cpu-clock=750000 --acia-clock=750000 \
                     --level=4 --trace="$2" "$1" < "${1%.s19}.stdin" > "$tmp/stdout" 2> "$tmp/pipe" &
             else
-                "$sim" --level=4 --trace="$2" "$1" > "$tmp/stdout" 2> "$tmp/pipe" &
+                cpu=
+                level=4
+                case ${1##*/} in
+                    *-mb8861-*.s19) cpu=--cpu=mb8861; level=1 ;;
+                esac
+                "$sim" ${cpu:+"$cpu"} --level="$level" --trace="$2" "$1" > "$tmp/stdout" 2> "$tmp/pipe" &
             fi
             pid=$!
             head -n "$limit" < "$tmp/pipe" > "$tmp/output"

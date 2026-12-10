@@ -1400,6 +1400,39 @@ static void inx_dex(Machine *m, Slot *s, unsigned phase)
     }
 }
 
+// Our best guess for ADX phase timing.
+static void adx_imm(Machine *m, Slot *s, unsigned phase)
+{
+    Registers *r = &m->cpu.r;
+    switch (phase) {
+    case PHI2_END_AT(2):
+        s->alu.value = fetch_operand(m, s, r->pc);
+        r->pc++;
+        break;
+    case PHI2_END_AT(3):
+        s->alu = add8((uint8_t)r->ix, s->alu.value, 0);
+        break;
+    case PHI2_END_AT(4): {
+        AluOut low = s->alu;
+        r->ix = (r->ix & 0xff00) | low.value;
+        s->alu = add8((uint8_t)(r->ix >> 8), 0, !!(low.flags & C));
+        if (!(low.flags & Z))
+            s->alu.flags &= ~Z;
+        request_fetch(&m->cpu, r->pc);
+        break;
+    }
+    case PHI2_END_AT(5):
+        r->ix = ((uint16_t)s->alu.value << 8) | (r->ix & 0xff);
+        break;
+    case PHI1_AT(6):
+        write_ccr(m, N | Z | V | C, s->alu.flags);
+        s->active = false;
+        break;
+    default:
+        assert(0);
+    }
+}
+
 static void ins_des(Machine *m, Slot *s, unsigned phase)
 {
     Registers *r = &m->cpu.r;
@@ -2161,7 +2194,7 @@ static const Instruction mb8861_instructions[256] = {
     ALU_IDX(ANDB), ALU_IDX(BITB), ALU_IDX(LDAB),
     { "STAB", 2, OPERAND_INDEXED, st_idx, st_idx_timing, PHI2_END_AT(7) },
     ALU_IDX(EORB), ALU_IDX(ADCB), ALU_IDX(ORAB), ALU_IDX(ADDB),
-    {0}, {0},
+    { "ADX",  2, OPERAND_IMMEDIATE, adx_imm, adx_imm_timing, PHI2_END_AT(5) }, {0},
     { "LDX",  2, OPERAND_INDEXED, ld16_idx, ld16_idx_timing, PHI2_END_AT(7) },
     { "STX",  2, OPERAND_INDEXED, st16_idx, st16_idx_timing, PHI2_END_AT(8) },
     /* F0–FF */
@@ -2772,9 +2805,13 @@ int main(int argc, char **argv)
         return 1;
     }
     memcpy(instructions, model, sizeof instructions);
-    for (unsigned i = 0; i < 256; i++)
+    for (unsigned i = 0; i < 256; i++) {
+        // ADX is a documented MB8861 instruction.
+        if (model == mb8861_instructions && i == 0xec)
+            continue;
         if ((unsigned)(opcode_levels[i] - '0') > m.level)
             instructions[i].step = NULL;
+    }
     m.cpu.instructions = instructions;
     if (!load_images(&m, argc - 1, argv + 1))
         return 1;
