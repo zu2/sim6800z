@@ -2893,7 +2893,7 @@ static bool load_images(Machine *m, int count, char **names)
 
 static bool trace_mode(const char *arg, TraceMode *mode)
 {
-    if (strcmp(arg, "--trace=insn") == 0)
+    if (strcmp(arg, "--trace") == 0 || strcmp(arg, "--trace=insn") == 0)
         *mode = TRACE_INSN;
     else if (strcmp(arg, "--trace=events") == 0)
         *mode = TRACE_EVENTS;
@@ -2966,7 +2966,7 @@ int main(int argc, char **argv)
         argc--;
     }
     if (argc < 2 || argv[1][0] == '-') {
-        fprintf(stderr, "usage: sim6800z [--emu6800] [--phase] [--cpu-clock=Hz] [--acia-base=addr] [--acia-clock=Hz] [--pia-base=addr] [--console=acia|pia] [--memio|--no-memio] [--local-echo] [--7bit] [--cpu=mc6800|mb8861] [--level=1|2|3|4] [--trace=insn|events|phases|none] ROM.bin|FILE.s19 [FILE.s19 ...]\n");
+        fprintf(stderr, "usage: sim6800z [--emu6800] [--phase] [--cpu-clock=Hz] [--acia-base=addr] [--acia-clock=Hz] [--pia-base=addr] [--console=acia|pia] [--memio|--no-memio] [--local-echo] [--7bit] [--cpu=mc6800|mb8861] [--level=1|2|3|4] [--trace|--trace=insn|events|phases|none] ROM.bin|FILE.s19 [FILE.s19 ...]\n");
         return 1;
     }
     if (m.emu6800 && (argc != 2 || model != mc6800_instructions ||
