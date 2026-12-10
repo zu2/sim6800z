@@ -89,6 +89,7 @@ struct Machine {
     unsigned pia_base;  /* 65536 when absent */
     uint64_t cycle, insn_cycle;
     bool memio;
+    bool emu6800;
     uint8_t print_high;
     Phase phase;
     bool stopped;
@@ -162,7 +163,7 @@ static bool peek8(const Machine *m, uint16_t addr, uint8_t *value)
     if ((unsigned)addr - m->pia_base < 4 ||
         (m->memio && (addr >= 0xfefd && addr <= 0xfeff)) || acia_selected(&m->acia, addr))
         return false;
-    *value = m->memory[addr];
+    *value = m->emu6800 && (addr >> 8) == 0xfe ? 0xff : m->memory[addr];
     return true;
 }
 
@@ -195,6 +196,8 @@ static uint8_t read_io_page(Machine *m, uint16_t addr)
             m->status = 1;
             m->stopped = true;
         }
+    } else if (m->emu6800 && (addr >> 8) == 0xfe) {
+        value = 0xff;
     }
     trace_bus(m, 'R', addr, value);
     return value;
@@ -2508,6 +2511,33 @@ static bool load_bin(Machine *m, FILE *file, const char *name)
     return true;
 }
 
+static bool load_emu6800_bin(Machine *m, FILE *file, const char *name)
+{
+    size_t size = fread(m->memory, 1, 0xfd00, file);
+    if (ferror(file) || size < 4) {
+        fprintf(stderr, "%s: expected a readable emu6800 BIN\n", name);
+        return false;
+    }
+
+    /* Monitor entry points supplied by emu6800-mikbug. */
+    static const uint8_t inch[] = { 0xf6, 0xfe, 0xfe, 0x39 };
+    static const uint8_t polcat[] = { 0x0c, 0x7d, 0xfe, 0xfd, 0x27, 0x01, 0x0d, 0x39 };
+    static const uint8_t outch[] = { 0x36, 0x84, 0x7f, 0xb7, 0xfe, 0xfe, 0x32, 0x39 };
+    static const uint8_t ineee[] = { 0xb6, 0xfe, 0xfe, 0xb7, 0xfe, 0xfe, 0x39 };
+    static const uint8_t outeee[] = { 0xb7, 0xfe, 0xfe, 0x39 };
+    static const uint8_t exit_monitor[] = { 0xb7, 0xfe, 0xff, 0x3f };
+    memcpy(m->memory + 0xff00, inch, sizeof inch);
+    memcpy(m->memory + 0xff24, polcat, sizeof polcat);
+    memcpy(m->memory + 0xff81, outch, sizeof outch);
+    memcpy(m->memory + 0xe1ac, ineee, sizeof ineee);
+    memcpy(m->memory + 0xe1d1, outeee, sizeof outeee);
+    memcpy(m->memory + 0xe0d0, exit_monitor, sizeof exit_monitor);
+    memcpy(m->memory + 0xe0e3, exit_monitor, sizeof exit_monitor);
+    m->memory[0xfffe] = 0x01;
+    m->memory[0xffff] = 0x00;
+    return true;
+}
+
 static int hex_digit(char c)
 {
     if (c >= '0' && c <= '9')
@@ -2630,7 +2660,7 @@ static bool load_images(Machine *m, int count, char **names)
     for (int i = 0; i < count; i++) {
         const char *name = names[i];
         const char *ext = strrchr(name, '.');
-        bool s19 = ext && (strcmp(ext, ".s19") == 0 || strcmp(ext, ".S19") == 0);
+        bool s19 = !m->emu6800 && ext && (strcmp(ext, ".s19") == 0 || strcmp(ext, ".S19") == 0);
         if (!s19 && count > 1) {
             fprintf(stderr, "%s: multiple inputs must all be S19 files\n", name);
             return false;
@@ -2640,7 +2670,13 @@ static bool load_images(Machine *m, int count, char **names)
             perror(name);
             return false;
         }
-        bool ok = s19 ? load_s19(m, file, name, vector) : load_bin(m, file, name);
+        bool ok;
+        if (m->emu6800)
+            ok = load_emu6800_bin(m, file, name);
+        else if (s19)
+            ok = load_s19(m, file, name, vector);
+        else
+            ok = load_bin(m, file, name);
         fclose(file);
         if (!s19 || !ok)
             return ok;
@@ -2711,6 +2747,8 @@ int main(int argc, char **argv)
             console = PIA;
         else if (!strcmp(argv[1], "--phase"))
             phase = true;
+        else if (!strcmp(argv[1], "--emu6800"))
+            m.emu6800 = true;
         else if (!strcmp(argv[1], "--memio"))
             memio = 1;
         else if (!strcmp(argv[1], "--no-memio"))
@@ -2725,7 +2763,12 @@ int main(int argc, char **argv)
         argc--;
     }
     if (argc < 2 || argv[1][0] == '-') {
-        fprintf(stderr, "usage: sim6800z [--phase] [--cpu-clock=Hz] [--acia-base=addr] [--acia-clock=Hz] [--pia-base=addr] [--console=acia|pia] [--memio|--no-memio] [--local-echo] [--7bit] [--cpu=mc6800|mb8861] [--level=1|2|3|4] [--trace=insn|events|phases|none] ROM.bin|FILE.s19 [FILE.s19 ...]\n");
+        fprintf(stderr, "usage: sim6800z [--emu6800] [--phase] [--cpu-clock=Hz] [--acia-base=addr] [--acia-clock=Hz] [--pia-base=addr] [--console=acia|pia] [--memio|--no-memio] [--local-echo] [--7bit] [--cpu=mc6800|mb8861] [--level=1|2|3|4] [--trace=insn|events|phases|none] ROM.bin|FILE.s19 [FILE.s19 ...]\n");
+        return 1;
+    }
+    if (m.emu6800 && (argc != 2 || model != mc6800_instructions ||
+                      a->enabled || m.pia_base < 65536 || memio == 0)) {
+        fputs("--emu6800 requires one BIN and MC6800 memio\n", stderr);
         return 1;
     }
     memcpy(instructions, model, sizeof instructions);
@@ -2779,7 +2822,9 @@ int main(int argc, char **argv)
 
     /* Deterministic power-on register values from the reference model. */
     m.cpu.r.pc = 0xff00;
-    m.cpu.r.cc = I | Z;
+    m.cpu.r.cc = I;
+    if (!m.emu6800)
+        m.cpu.r.cc |= Z;
     const bool trace = m.trace.mode != TRACE_NONE;
     m.cycle = 1;
     begin_phase(&m, PHI1, trace);
