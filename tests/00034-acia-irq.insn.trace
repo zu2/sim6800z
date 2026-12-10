@@ -3,11 +3,11 @@ PC    BYTES        INSTRUCTION  A  B  IX   SP   CCR
 1003  86 35        LDAA #$35    00 00 0000 02FF | I    |
 1005  B7 80 00     STAA $8000   35 00 0000 02FF | I    |
 1008  0E           CLI          35 00 0000 02FF | I    |
-1009  4C           INCA         35 00 0000 02FF |      |
-100A               IRQ          36 00 0000 02FF |      |
-1100  86 15        LDAA #$15    36 00 0000 02F8 | I    |
+1009               IRQ          35 00 0000 02FF |      |
+1100  86 15        LDAA #$15    35 00 0000 02F8 | I    |
 1102  B7 80 00     STAA $8000   15 00 0000 02F8 | I    |
 1105  3B           RTI          15 00 0000 02F8 | I    |
+1009  4C           INCA         35 00 0000 02FF |      |
 100A  5C           INCB         36 00 0000 02FF |      |
 100B  4F           CLRA         36 01 0000 02FF |      |
 100C  B7 FE FF     STAA $FEFF   00 01 0000 02FF |  Z   |
