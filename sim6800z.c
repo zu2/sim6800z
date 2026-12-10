@@ -1475,6 +1475,125 @@ static void adx_ext(Machine *m, Slot *s, unsigned phase)
     }
 }
 
+// Guess: TB sends the mask to the ALU through the low address bus.
+static void nim(Machine *m, Slot *s, unsigned phase)
+{
+    Registers *r = &m->cpu.r;
+    switch (phase) {
+    case PHI2_END_AT(2):
+        fetch_operand(m, s, r->pc);
+        r->pc++;
+        break;
+    case PHI2_END_AT(3):
+        s->address = (uint16_t)(r->ix + fetch_operand(m, s, r->pc));
+        r->pc++;
+        break;
+    case PHI2_END_AT(6):
+        s->alu.value = bus_read8(m, s->address) & s->bytes[1];
+        s->alu.flags = s->alu.value == 0 ? Z : N;
+        break;
+    case PHI1_AT(8):
+        write_ccr(m, N | Z | V, s->alu.flags);
+        break;
+    case PHI2_END_AT(8):
+        bus_write8(m, s->address, s->alu.value);
+        request_fetch(&m->cpu, r->pc);
+        s->active = false;
+        break;
+    default:
+        assert(0);
+    }
+}
+
+static void oim(Machine *m, Slot *s, unsigned phase)
+{
+    Registers *r = &m->cpu.r;
+    switch (phase) {
+    case PHI2_END_AT(2):
+        fetch_operand(m, s, r->pc);
+        r->pc++;
+        break;
+    case PHI2_END_AT(3):
+        s->address = (uint16_t)(r->ix + fetch_operand(m, s, r->pc));
+        r->pc++;
+        break;
+    case PHI2_END_AT(6):
+        s->alu.value = bus_read8(m, s->address) | s->bytes[1];
+        s->alu.flags = s->alu.value == 0 ? Z : N;
+        break;
+    case PHI1_AT(8):
+        write_ccr(m, N | Z | V, s->alu.flags);
+        break;
+    case PHI2_END_AT(8):
+        bus_write8(m, s->address, s->alu.value);
+        request_fetch(&m->cpu, r->pc);
+        s->active = false;
+        break;
+    default:
+        assert(0);
+    }
+}
+
+static void xim(Machine *m, Slot *s, unsigned phase)
+{
+    Registers *r = &m->cpu.r;
+    switch (phase) {
+    case PHI2_END_AT(2):
+        fetch_operand(m, s, r->pc);
+        r->pc++;
+        break;
+    case PHI2_END_AT(3):
+        s->address = (uint16_t)(r->ix + fetch_operand(m, s, r->pc));
+        r->pc++;
+        break;
+    case PHI2_END_AT(6):
+        s->alu.value = bus_read8(m, s->address) ^ s->bytes[1];
+        s->alu.flags = s->alu.value == 0 ? Z : N;
+        break;
+    case PHI1_AT(8):
+        write_ccr(m, N | Z, s->alu.flags);
+        break;
+    case PHI2_END_AT(8):
+        bus_write8(m, s->address, s->alu.value);
+        request_fetch(&m->cpu, r->pc);
+        s->active = false;
+        break;
+    default:
+        assert(0);
+    }
+}
+
+static void tmm(Machine *m, Slot *s, unsigned phase)
+{
+    Registers *r = &m->cpu.r;
+    switch (phase) {
+    case PHI2_END_AT(2):
+        fetch_operand(m, s, r->pc);
+        r->pc++;
+        break;
+    case PHI2_END_AT(3):
+        s->address = (uint16_t)(r->ix + fetch_operand(m, s, r->pc));
+        r->pc++;
+        break;
+    case PHI2_END_AT(6):
+        s->alu.value = bus_read8(m, s->address) & s->bytes[1];
+        s->alu.flags = s->alu.value == 0 ? Z : 0;
+        break;
+    case PHI2_END_AT(7):
+        s->alu.value ^= s->bytes[1];
+        if (!(s->alu.flags & Z))
+            s->alu.flags = s->alu.value == 0 ? V : N;
+        request_fetch(&m->cpu, r->pc);
+        break;
+    case PHI1_AT(9):
+        write_ccr(m, N | Z | V, s->alu.flags);
+        s->active = false;
+        break;
+    default:
+        assert(0);
+    }
+}
+
 static void ins_des(Machine *m, Slot *s, unsigned phase)
 {
     Registers *r = &m->cpu.r;
@@ -1893,7 +2012,8 @@ static void nop(Machine *m, Slot *s, unsigned phase)
 END_INSTRUCTIONS
 #include "instruction-timing.inc"
 
-typedef enum { OPERAND_PLAIN, OPERAND_IMMEDIATE, OPERAND_RELATIVE, OPERAND_INDEXED, OPERAND_STORE_IMMEDIATE } Operand;
+typedef enum { OPERAND_PLAIN, OPERAND_IMMEDIATE, OPERAND_RELATIVE, OPERAND_INDEXED, OPERAND_STORE_IMMEDIATE,
+               OPERAND_MASK_INDEXED } Operand;
 
 struct Instruction {
     const char *name;
@@ -2174,9 +2294,14 @@ static const Instruction mb8861_instructions[256] = {
     { "JMP",  2, OPERAND_INDEXED, jmp_idx, jmp_idx_timing, PHI2_END_AT(5) },
     UNARY_IDX(CLR),
     /* 70–7F */
-    UNARY_EXT(NEG), {0}, {0}, UNARY_EXT(COM),
-    UNARY_EXT(LSR), {0}, UNARY_EXT(ROR), UNARY_EXT(ASR),
-    UNARY_EXT(ASL), UNARY_EXT(ROL), UNARY_EXT(DEC), {0},
+    UNARY_EXT(NEG),
+    { "NIM",  3, OPERAND_MASK_INDEXED, nim, nim_timing, PHI2_END_AT(9) },
+    { "OIM",  3, OPERAND_MASK_INDEXED, oim, oim_timing, PHI2_END_AT(9) },
+    UNARY_EXT(COM), UNARY_EXT(LSR),
+    { "XIM",  3, OPERAND_MASK_INDEXED, xim, xim_timing, PHI2_END_AT(9) },
+    UNARY_EXT(ROR), UNARY_EXT(ASR),
+    UNARY_EXT(ASL), UNARY_EXT(ROL), UNARY_EXT(DEC),
+    { "TMM",  3, OPERAND_MASK_INDEXED, tmm, tmm_timing, PHI2_END_AT(8) },
     UNARY_EXT(INC), UNARY_EXT(TST),
     { "JMP",  3, OPERAND_PLAIN, jmp_ext, jmp_ext_timing, PHI2_END_AT(4) },
     UNARY_EXT(CLR),
@@ -2304,6 +2429,9 @@ static void trace_instruction(Machine *m, const Slot *s)
                                          s->bytes[1]));
     else if (s->insn->operand == OPERAND_INDEXED)
         snprintf(text, sizeof text, "%s $%02X,X", name, (unsigned)s->bytes[1]);
+    else if (s->insn->operand == OPERAND_MASK_INDEXED)
+        snprintf(text, sizeof text, "%s #$%02X,$%02X,X", name,
+                 (unsigned)s->bytes[1], (unsigned)s->bytes[2]);
     else if (s->insn->operand == OPERAND_STORE_IMMEDIATE)
         snprintf(text, sizeof text, "%s #$%02X", name, (unsigned)s->bytes[1]);
     else if (s->size == 3)
@@ -2848,8 +2976,9 @@ int main(int argc, char **argv)
     }
     memcpy(instructions, model, sizeof instructions);
     for (unsigned i = 0; i < 256; i++) {
-        // ADX is a documented MB8861 instruction.
-        if (model == mb8861_instructions && (i == 0xec || i == 0xfc))
+        // These are documented MB8861 instructions.
+        if (model == mb8861_instructions &&
+            (i == 0x71 || i == 0x72 || i == 0x75 || i == 0x7b || i == 0xec || i == 0xfc))
             continue;
         if ((unsigned)(opcode_levels[i] - '0') > m.level)
             instructions[i].step = NULL;
