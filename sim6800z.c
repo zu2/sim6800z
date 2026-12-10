@@ -2433,7 +2433,8 @@ static inline bool run_fast(Machine *m, bool trace, bool devices)
     void (*steps[256])(Machine *, Slot *) = {0};
     for (unsigned i = 0; i < 256; i++)
         for (unsigned j = 0; j < sizeof fast_handlers / sizeof fast_handlers[0]; j++)
-            if (c->instructions[i].step == fast_handlers[j].step) {
+            if (c->instructions[i].next_fetch &&
+                c->instructions[i].step == fast_handlers[j].step) {
                 steps[i] = fast_handlers[j].fast;
                 break;
             }
@@ -2453,21 +2454,22 @@ static inline bool run_fast(Machine *m, bool trace, bool devices)
         bool irq = c->irq_low && !(c->r.cc & I);
         uint8_t op = bus_read8(m, addr);
         const Instruction *insn = &c->instructions[op];
-        Slot slot = { .step = insn->step, .insn = insn, .active = true,
+        void (*step)(Machine *, Slot *) = steps[op];
+        Slot slot = { .insn = insn, .active = true,
                       .size = 1, .bytes = { op } };
         if (irq || nmi) {
             insn = &hardware_interrupt[nmi];
             slot.insn = insn;
-            slot.step = insn->step;
+            step = NULL;
             slot.address = nmi ? 0xfffc : 0xfff8;
             slot.size = 0;
             c->nmi_pending = false;
             c->r.pc = addr;
         } else {
             c->r.pc = addr + 1;
-            if (!insn->step)
+            if (!step && !insn->step)
                 return invalid_opcode(m, addr, op, insn);
-            if (op == 0x3f)
+            if (!step && op == 0x3f)
                 slot.address = 0xfffa;
         }
         m->insn_cycle = m->cycle - 3;
@@ -2476,13 +2478,16 @@ static inline bool run_fast(Machine *m, bool trace, bool devices)
             m->trace.insn = c->r;
             m->trace.insn_pending = true;
         }
-        if (insn->next_fetch) {
-            steps[op](m, &slot);
+        if (step) {
+            step(m, &slot);
             m->cycle += insn->next_fetch / 2;
             if (trace)
                 trace_instruction(m, &slot);
-        } else if (!run_special(m, slot, trace))
-            return false;
+        } else {
+            slot.step = insn->step;
+            if (!run_special(m, slot, trace))
+                return false;
+        }
     }
     return true;
 }
