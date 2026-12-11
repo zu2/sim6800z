@@ -1,11 +1,16 @@
+#define _POSIX_C_SOURCE 200809L
+
 #include <assert.h>
 #include <inttypes.h>
 #include <limits.h>
+#include <pthread.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <time.h>
 
 #include "acia.h"
 #include "pia.h"
@@ -167,6 +172,50 @@ static bool peek8(const Machine *m, uint16_t addr, uint8_t *value)
     return true;
 }
 
+static atomic_uint output_count;
+
+static void *flush_periodically(void *arg)
+{
+    (void)arg;
+    const struct timespec interval = { .tv_nsec = 10000000 };
+    unsigned flushed = 0;
+
+    for (;;) {
+        nanosleep(&interval, NULL);
+        unsigned count = atomic_load_explicit(&output_count, memory_order_relaxed);
+        if (count != flushed) {
+            fflush(stdout);
+            flushed = count;
+        }
+    }
+    return NULL;
+}
+
+static bool buffer_memio_output(void)
+{
+    static unsigned count;
+    static bool started;
+
+    if (!started) {
+        pthread_t thread;
+        sigset_t signals, previous;
+        sigemptyset(&signals);
+        sigaddset(&signals, SIGINT);
+        sigaddset(&signals, SIGTERM);
+        sigaddset(&signals, SIGHUP);
+        if (pthread_sigmask(SIG_BLOCK, &signals, &previous) != 0)
+            return false;
+        started = pthread_create(&thread, NULL, flush_periodically, NULL) == 0;
+        pthread_sigmask(SIG_SETMASK, &previous, NULL);
+        if (!started)
+            return false;
+        pthread_detach(thread);
+    }
+
+    atomic_store_explicit(&output_count, ++count, memory_order_relaxed);
+    return true;
+}
+
 static uint8_t read_io_page(Machine *m, uint16_t addr)
 {
     uint8_t value = m->memory[addr];
@@ -176,6 +225,12 @@ static uint8_t read_io_page(Machine *m, uint16_t addr)
     } else if (m->memio && addr == 0xfefe) {
         struct pollfd fd = { STDIN_FILENO, POLLIN, 0 };
         ssize_t n = -1;
+        if (fflush(stdout) == EOF) {
+            perror("stdout");
+            m->status = 1;
+            m->stopped = true;
+            return 0xff;
+        }
         if (!interrupted && poll(&fd, 1, -1) > 0)
             n = read(fd.fd, &value, 1);
         if (n <= 0) {
@@ -228,7 +283,8 @@ static void bus_write8(Machine *m, uint16_t addr, uint8_t value)
             result = printf("%d\n", number);
         } else
             result = putchar(value & console_mask);
-        if (result < 0 || fflush(stdout) == EOF) {
+        bool buffered = addr == 0xfefe && result >= 0 && buffer_memio_output();
+        if (result < 0 || (!buffered && fflush(stdout) == EOF)) {
             perror("stdout");
             m->status = 1;
             m->stopped = true;
